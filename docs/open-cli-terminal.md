@@ -21,11 +21,8 @@
            └─ 未命中 ↓
       ② isSessionRunning(card.cwd)       // 读每个 claude.exe 的 PEB 工作目录，匹配会话项目目录
            ├─ 没在跑 → openNewTerminal()   → { opened: true }   // 开新 claude --resume
-           └─ 在跑 ↓
-      ③ tryFocusTabCycle(ai-title)       // 前置终端窗口（无法切到后台 tab，见 §5）
-           ├─ 前置成功 → { focusedWindow: true }
-           └─ 失败     → openNewTerminal()
-  → 前端 openCli：focused→🔍 / focusedWindow→🖥 / opened→✓（不弹 alert）
+           └─ 在跑   → { needsManualSwitch: true } // 后台 tab 无法精确切换，提示手动 Ctrl+Tab
+  → 前端 openCli：focused→🔍 / needsManualSwitch→↹ + toast / opened→✓（不弹 alert）
 ```
 
 ## 3. 三态返回
@@ -33,7 +30,7 @@
 | 返回 | 含义 | 按钮反馈 |
 |---|---|---|
 | `focused` | 该会话在 active tab 或独立窗口，**精确前置到它** | 🔍 |
-| `focusedWindow` | 在跑但在后台 tab，**前置终端窗口**（用户手动 Ctrl+Tab） | 🖥 |
+| `needsManualSwitch` | 该会话 CLI 在跑，但不在可见 active tab / 独立窗口；代码不会前置任意终端窗口 | ↹ + toast |
 | `opened` | 没跑，**开新终端** `claude --resume` | ✓ |
 
 ## 4. 关键技术点
@@ -57,7 +54,7 @@
 - `isSessionRunning` 里 `$t` 乱码 → cwd 匹配失败 → 误判 `NOTRUNNING` → **错开新终端**；
 - 开新终端时 cwd 错位（在 `E:\kanban` 跑 `claude --resume <碳预算的 id>`）→ 报 `No conversation found with session ID`。
 
-**修复**：参数 `Buffer.from(s, 'utf16le').toString('base64')`，内嵌进 `-EncodedCommand` 脚本，脚本内 `[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(...))` 解码。三个函数（`isSessionRunning`/`tryFocusByTitle`/`tryFocusTabCycle`）都改了。
+**修复**：参数 `Buffer.from(s, 'utf16le').toString('base64')`，内嵌进 `-EncodedCommand` 脚本，脚本内 `[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(...))` 解码。涉及 PowerShell 的函数（`isSessionRunning`/`tryFocusByTitle`）都必须保持这种传参方式。
 
 ### 4.3 前置窗口 — 绕过 Windows 前台锁
 
@@ -98,9 +95,9 @@
    - 结论：Claude Code 的 TUI（经 conPTY，raw input 模式）吞掉了注入的按键，物理键盘走另一条输入路径。
 3. WT 没有外部 API 切 tab；`wt.exe` 不能切已有窗口的 tab。
 
-### 5.3 因此当前行为（已与用户确认「维持现状」）
+### 5.3 因此当前行为
 - 该会话在 active tab / 独立窗口 → `focused`（精确）
-- 在跑但在后台 tab → `focusedWindow`（前置 WT 窗口，用户手动 Ctrl+Tab）
+- 在跑但在后台 tab → `needsManualSwitch`（不前置任意窗口，不新开重复终端，前端 toast 提示用户手动 Ctrl+Tab）
 - 没跑 → `opened`（开新 resume）
 
 ### 5.4 唯一能精确跳转的方案
@@ -116,11 +113,11 @@
 |---|---|---|---|
 | 1 | 判断标准不稳 | `card.status==='ended'` → 「全局有无 claude」→ 「该会话 cwd 有无 claude」。前两者误判（idle 被判 ended；别的 claude 在跑被当成目标在跑） | 改用 `isSessionRunning`（PEB cwd 匹配） |
 | 2 | 中文 env 编码 | cwd/ai-title 经 env 传乱码 → isSessionRunning 误判 NOTRUNNING → 错开新终端，cwd 错位报 No conversation found | base64 内嵌 -EncodedCommand |
-| 3 | 短标题跳过 | `title.length < 3` 让 "你好" 等 2 字标题的 tryFocusTabCycle 直接 cb(false) → 回退开新 | 去掉 length 检查 |
+| 3 | 短标题跳过 | `title.length < 3` 让 "你好" 等 2 字标题的旧 tab 兜底直接 cb(false) → 回退开新 | 旧兜底已删除；精确标题匹配不再限制标题长度 |
 | 4 | exec 卡死 | openNewTerminal 等 claude 退出 → server 卡 → HTTP 超时 → 点了没反应 | spawn detached + unref + 先响应 |
 | 5 | 端口残留 | 多次重启时旧进程没杀干净（EADDRINUSE），新代码起不来，curl 打到旧代码 → 以为修复没生效 | 手动杀 4321 进程 |
 | 6 | alert 抢前台 | 前置终端后前端弹 alert → 浏览器抢回前台 → 刚显示的终端又被盖住 | 移除 alert，改 emoji 反馈 |
-| 7 | **多 tab 固有限制** | 前置 WT 显示 active tab（非目标）→ 用户看到"不同 session" | **无法解决**，文档化 + 用户接受维持现状 |
+| 7 | **多 tab 固有限制** | 前置 WT 显示 active tab（非目标）→ 用户看到"不同 session" | 不再前置任意终端窗口；返回 `needsManualSwitch` 并提示手动切 tab |
 
 ---
 
@@ -130,22 +127,20 @@
   - 路由 `/api/open-terminal`
   - `tryFocusByTitle(title, cb)` — active tab/独立窗口精确前置
   - `isSessionRunning(cwd, cb)` — PEB 读 claude cwd 判断在跑
-  - `tryFocusTabCycle(title, cb)` — 前置任意终端窗口（多 tab 兜底）
   - `openNewTerminal()` — spawn detached 开新终端
   - `FOCUS_CS` / `FOCUS_FN` / `PROCCWD_CS` — 三段共享的 C# P/Invoke + 前置逻辑
 - 前端：`public/index.html`
-  - `openCli(id, btn)` — fetch + 三态反馈
+  - `openCli(id, btn)` — fetch + 三态反馈；后台 tab 状态显示 `↹` 并用 toast 提示
   - `cardInnerHTML` — `>_` 按钮 DOM
 - 无单测（功能强依赖运行时 Windows 进程/窗口状态，难自动化）
 
 ---
 
-## 8. 给 codex 的分析提示
+## 8. 已采纳的解决方案
 
-如果觉得实现「混乱」，重点看：
+本次调整选择了“明确反馈”而不是“猜测性前置”：
 
-1. **三态判定是否合理**：`focused` / `focusedWindow` / `opened` 是否能简化？`focusedWindow`（前置了 WT 但显示的不是目标 tab）对用户是否反而比「直接开新」更困惑？
-2. **isSessionRunning 是否过度工程**：PEB 读 cwd 是判断「该会话在跑」的最可靠方式，但很重（P/Invoke + ReadProcessMemory）。有无更简单且可靠的替代（如 JSONL 文件锁、handle.exe）？
-3. **多 tab 兜底逻辑的价值**：既然无法切 tab，`tryFocusTabCycle` 前置一个「显示错 tab」的窗口，是否不如直接告诉用户「该会话在后台 tab，请手动切」更清晰？
-4. **Windows 特定处理**：base64 中文、AttachThreadInput、spawn detached 这些是否有更优 / 更跨平台的写法。
-5. **判断顺序**：`tryFocusByTitle`（active tab）先于 `isSessionRunning`，是否最优？大部分多 tab 场景下 active tab 不是目标，tryFocusByTitle 总是 miss，是否多一次 PowerShell 开销。
+1. 保留 `tryFocusByTitle`：能精确前置 active tab / 独立窗口时继续自动完成。
+2. 保留 `isSessionRunning`：仍用 cwd 判断“该 session 自己的 CLI 是否在跑”，避免重复 resume。
+3. 删除旧的多 tab 兜底：不再前置“某个终端窗口”，因为它通常显示错误 active tab。
+4. 新增 `needsManualSwitch`：后端返回明确状态，前端显示 `↹` + toast，告诉用户该会话在后台标签页，需要手动 Ctrl+Tab。

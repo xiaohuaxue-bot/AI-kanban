@@ -41,10 +41,10 @@ node server.js         # 启动，监听 127.0.0.1:4321（仅本机）
   - 判断「该会话 CLI 是否在跑」用 `isSessionRunning`：读每个 `claude.exe` 进程的 PEB 工作目录（x64 偏移 PEB+0x20 → ProcessParameters+0x38），匹配会话 cwd。
   - **中文参数（cwd、ai-title）必须 base64 内嵌到 `-EncodedCommand`**，绝不能走环境变量 —— Node exec 的 env 在 Windows 对中文编码错乱，曾导致 isSessionRunning 误判 NOTRUNNING → 错开新终端并因 cwd 错位报 "No conversation found"。
   - 前置窗口用 `AttachThreadInput` 绕过 Windows 前台锁 + `ShowWindow(SW_RESTORE)` 还原最小化（简单 `SetForegroundWindow` 会被前台锁挡住）。
-  - **多 tab 不可自动切**：WindowsTerminal 把非活动 tab 的 UI/标题完全隐藏，注入的 Ctrl+Tab 被 Claude TUI 吞掉（物理键才行，已穷尽验证）。多 tab 下只能前置窗口 + 用户手动 Ctrl+Tab；独立窗口才能精确前置。这是系统限制，不要再尝试程序切 tab。
+  - **多 tab 不可自动切**：WindowsTerminal 把非活动 tab 的 UI/标题完全隐藏，注入的 Ctrl+Tab 被 Claude TUI 吞掉（物理键才行，已穷尽验证）。多 tab 下不要前置任意终端窗口；返回 `needsManualSwitch`，由前端提示用户手动 Ctrl+Tab。独立窗口才能精确前置。这是系统限制，不要再尝试程序切 tab。
   - 开新终端用 `spawn detached + unref` + **先响应再启动**：`claude --resume` 永不退出，`exec` 等回调会卡死 server、HTTP 超时。
 - **localhost-only**：`server.listen(PORT, '127.0.0.1')`。`/api/open-terminal` 能在本机弹终端，绝不能暴露到局域网。
-- **前端成功路径不要 `alert`**：弹窗会让浏览器抢回前台，盖住刚前置的终端。用按钮 emoji（🔍/🖥/✓）+ console 反馈；详情抽屉的 markdown 渲染器 `mdToHtml` 是先 HTML 转义再套规则，XSS 安全。
+- **前端成功路径不要 `alert`**：弹窗会让浏览器抢回前台，盖住刚前置的终端。用按钮 emoji（🔍/↹/✓）+ toast/console 反馈；详情抽屉的 markdown 渲染器 `mdToHtml` 是先 HTML 转义再套规则，XSS 安全。
 
 ## 已知局限（详见 README）
 

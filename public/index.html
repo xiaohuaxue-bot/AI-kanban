@@ -69,6 +69,25 @@
   .archive-btn:hover { opacity: 1; }
   .open-cli-btn { cursor: pointer; opacity: .5; padding: 0 4px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11px; color: var(--text-dim); border: 1px solid transparent; border-radius: 3px; }
   .open-cli-btn:hover { opacity: 1; color: var(--running); border-color: var(--border); }
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    max-width: min(420px, calc(100vw - 32px));
+    padding: 9px 12px;
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--waiting);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity .16s, transform .16s;
+    z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
   .link-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--idle); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .link-btn:hover { border-color: var(--idle); }
   .archived-item { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
@@ -281,6 +300,7 @@
 </header>
 
 <main id="board"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <div class="scrim" id="scrim"></div>
 <aside class="drawer" id="drawer">
@@ -333,7 +353,16 @@
     cards.forEach(function (c) { if (c.status === "ended") archived.add(c.sessionId); });
     saveArchived(); reconcile();
   }
-  // open a terminal in the session's cwd and resume it via `claude --resume`
+  var toastTimer = null;
+  function showToast(message) {
+    var el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove("show"); }, 3600);
+  }
+  // Focus the visible terminal for this session, or resume it when not running.
   async function openCli(id, btn) {
     var prev = btn ? btn.textContent : "";
     if (btn) btn.textContent = "…";
@@ -342,11 +371,13 @@
       var d = await r.json();
       if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
       if (btn) {
-        btn.textContent = d.focused ? "🔍" : (d.focusedWindow ? "🖥" : "✓");
-        setTimeout(function () { btn.textContent = prev; }, 1500);
+        btn.textContent = d.focused ? "🔍" : (d.needsManualSwitch ? "↹" : "✓");
+        setTimeout(function () { btn.textContent = prev; }, d.needsManualSwitch ? 2600 : 1500);
       }
       // 故意不弹 alert：alert 会让浏览器抢回前台，把刚前置的终端又盖住。
-      // 多标签时由用户自己 Ctrl+Tab 切换；按钮短暂显示 🖥 作为轻量提示。
+      if (d.needsManualSwitch) {
+        showToast(d.message || "该会话正在后台标签页，请手动 Ctrl+Tab 切换。");
+      }
     } catch (e) {
       if (btn) btn.textContent = prev;
       console.warn("openCli failed:", e.message);
@@ -545,7 +576,7 @@
       '<div class="card-row3"><span class="badge">' + meta.icon + " " + meta.label + "</span>" +
       '<span class="tokens">' + tok + "</span>" + warn +
       '<span class="archive-btn" title="归档（仅在看板隐藏，不删除文件）">📦</span>' +
-      '<span class="open-cli-btn" title="前置该会话的终端窗口；多标签时请手动 Ctrl+Tab 切换">>_</span></div>'
+      '<span class="open-cli-btn" title="前置可见终端；未运行则打开；后台标签页会提示手动切换">>_</span></div>'
     );
   }
   function makeCardEl(c) {

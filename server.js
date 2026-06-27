@@ -87,7 +87,7 @@ const PROCCWD_CS = `using System;using System.Runtime.InteropServices;public cla
 // Is THIS session's CLI running? True if some claude process's working
 // directory equals the session's project dir (read each claude PID's cwd).
 function isSessionRunning(cwd, cb) {
-  if (!cwd) return cb(false);
+  if (!cwd) return cb('unknown');
   const cwdB64 = Buffer.from(cwd, 'utf16le').toString('base64');
   const script =
     `Add-Type -TypeDefinition '${PROCCWD_CS}';` +
@@ -98,8 +98,9 @@ function isSessionRunning(cwd, cb) {
   const enc = Buffer.from(script, 'utf16le').toString('base64');
   exec('powershell -NoProfile -EncodedCommand ' + enc, { timeout: 10000 },
     function (err, stdout) {
-      if (err) return cb(false);
-      cb(String(stdout).trim() === 'RUNNING');
+      if (err) return cb('unknown'); // 查询失败与「没在跑」区分，避免对在跑的会话误开重复终端
+      var s = String(stdout).trim();
+      cb(s === 'RUNNING' ? 'running' : (s === 'NOTRUNNING' ? 'notrunning' : 'unknown'));
     });
 }
 
@@ -109,7 +110,7 @@ function tryFocusByTitle(title, cb) {
   const script =
     `$t=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${titleB64}')); if(-not $t){exit 1};` +
     `Add-Type -TypeDefinition '${FOCUS_CS}';` +
-    `$p=Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($t.ToLower()) } | Select-Object -First 1;` +
+    `$p=Get-Process | Where-Object { $_.MainWindowTitle -and $_.ProcessName -match 'WindowsTerminal|cmd|powershell|pwsh|wezterm|alacritty|mintty' -and $_.MainWindowTitle.ToLower().Contains($t.ToLower()) } | Select-Object -First 1;` +
     `if(-not $p){Write-Output 'NOTFOUND';exit};` +
     `$h=$p.MainWindowHandle;${FOCUS_FN};Write-Output 'FOCUSED'`;
   const enc = Buffer.from(script, 'utf16le').toString('base64');
@@ -117,35 +118,6 @@ function tryFocusByTitle(title, cb) {
     function (err, stdout) {
       if (err) return cb(false);
       cb(String(stdout).indexOf('FOCUSED') !== -1);
-    });
-}
-
-// Foreground the terminal when claude is running. We CANNOT auto-switch to a
-// background tab: WindowsTerminal hides inactive tabs, and injected Ctrl+Tab
-// (SendKeys / keybd_event) does NOT switch tabs while Claude's TUI is active,
-// even with the window confirmed foreground (physical Ctrl+Tab works — the
-// Claude TUI appears to swallow injected keys via conpty). So we just raise
-// the window and let the user Ctrl+Tab manually. cb('focused'|'raised'|false).
-function tryFocusTabCycle(title, cb) {
-  if (!title) return cb(false);
-  const titleB64 = Buffer.from(title, 'utf16le').toString('base64');
-  const script =
-    `$t=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${titleB64}')); if(-not $t){Write-Output 'NORUN';exit};` +
-    `Add-Type -TypeDefinition '${FOCUS_CS}';` +
-    `if(-not (Get-Process claude -ErrorAction SilentlyContinue)){Write-Output 'NORUN';exit};` +
-    `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match 'WindowsTerminal|cmd|powershell|pwsh|wezterm|alacritty|mintty' } | Select-Object -First 1;` +
-    `if(-not $p){Write-Output 'NORUN';exit};` +
-    `$h=$p.MainWindowHandle;${FOCUS_FN};Start-Sleep -Milliseconds 200;` +
-    `$cur=(Get-Process -Id $p.Id).MainWindowTitle;` +
-    `if($cur -and $cur.ToLower().Contains($t.ToLower())){Write-Output 'FOCUSED'}else{Write-Output 'RAISED'}`;
-  const enc = Buffer.from(script, 'utf16le').toString('base64');
-  exec('powershell -NoProfile -EncodedCommand ' + enc, { timeout: 12000 },
-    function (err, stdout) {
-      if (err) return cb(false);
-      var s = String(stdout);
-      if (s.indexOf('FOCUSED') !== -1) return cb('focused');
-      if (s.indexOf('RAISED') !== -1) return cb('raised');
-      cb(false);
     });
 }
 
@@ -209,10 +181,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
   }
-  // GET /api/open-terminal?sessionId= — open a NEW terminal window in the
-  // session's project cwd running `claude --resume <id>`. Localhost-only.
-  // (Cannot focus an already-running terminal window from the browser; this
-  // always opens a fresh terminal that resumes the session id.)
+  // GET /api/open-terminal?sessionId= — focus the session terminal when its
+  // active tab/window title is visible, or open a new terminal if not running.
+  // If the CLI is already running in a hidden/background tab, return a manual
+  // switch state instead of raising an arbitrary terminal window.
   if (req.url.startsWith('/api/open-terminal')) {
     let url;
     try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
@@ -249,22 +221,23 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       // 2) is THIS session's own CLI running? (claude process whose cwd matches)
-      isSessionRunning(card.projectPath, function (running) {
-        if (!running) {
-          // not running → open a new terminal and resume it
+      isSessionRunning(card.projectPath, function (status) {
+        if (status === 'notrunning') {
+          // confirmed not running → open a new terminal and resume it
           openNewTerminal();
           return;
         }
-        // 3) running but in a background tab we can't auto-switch to →
-        //    raise the terminal window; user Ctrl+Tab to it
-        tryFocusTabCycle(title, function (result) {
-          if (result === 'focused' || result === 'raised') {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ focusedWindow: true }));
-          } else {
-            openNewTerminal();
-          }
-        });
+        // 'running' (in a background tab we can't auto-switch to) OR 'unknown'
+        // (couldn't tell — e.g. PowerShell timed out). Never risk opening a
+        // DUPLICATE claude on a possibly-running session: ask the user to
+        // switch manually / verify themselves.
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          needsManualSwitch: true,
+          message: status === 'unknown'
+            ? '无法确认该会话是否在运行（查询超时），请在终端里确认；若没在跑可再点一次打开。'
+            : '该会话 CLI 正在运行，但可能在后台标签页；请在终端里手动 Ctrl+Tab 切到对应会话。',
+        }));
       });
     });
     return;
