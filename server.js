@@ -88,15 +88,15 @@ const PROCCWD_CS = `using System;using System.Runtime.InteropServices;public cla
 // directory equals the session's project dir (read each claude PID's cwd).
 function isSessionRunning(cwd, cb) {
   if (!cwd) return cb(false);
+  const cwdB64 = Buffer.from(cwd, 'utf16le').toString('base64');
   const script =
     `Add-Type -TypeDefinition '${PROCCWD_CS}';` +
-    `$b=[char]92;$t=$env:KANBAN_CWD.TrimEnd($b);` +
+    `$b=[char]92;$t=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${cwdB64}')).TrimEnd($b);` +
     `$f=$false;` +
     `Get-Process claude -ErrorAction SilentlyContinue | ForEach-Object { $c=[ProcCwd]::Get([uint32]$_.Id); if($c){ if($c.TrimEnd($b) -ieq $t){ $f=$true } } };` +
     `if($f){Write-Output 'RUNNING'}else{Write-Output 'NOTRUNNING'}`;
   const enc = Buffer.from(script, 'utf16le').toString('base64');
-  exec('powershell -NoProfile -EncodedCommand ' + enc,
-    { env: Object.assign({}, process.env, { KANBAN_CWD: cwd }), timeout: 10000 },
+  exec('powershell -NoProfile -EncodedCommand ' + enc, { timeout: 10000 },
     function (err, stdout) {
       if (err) return cb(false);
       cb(String(stdout).trim() === 'RUNNING');
@@ -104,16 +104,16 @@ function isSessionRunning(cwd, cb) {
 }
 
 function tryFocusByTitle(title, cb) {
-  if (!title || title.length < 3) return cb(false);
+  if (!title) return cb(false);
+  const titleB64 = Buffer.from(title, 'utf16le').toString('base64');
   const script =
-    `$t=$env:KANBAN_TITLE; if(-not $t){exit 1};` +
+    `$t=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${titleB64}')); if(-not $t){exit 1};` +
     `Add-Type -TypeDefinition '${FOCUS_CS}';` +
     `$p=Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($t.ToLower()) } | Select-Object -First 1;` +
     `if(-not $p){Write-Output 'NOTFOUND';exit};` +
     `$h=$p.MainWindowHandle;${FOCUS_FN};Write-Output 'FOCUSED'`;
   const enc = Buffer.from(script, 'utf16le').toString('base64');
-  exec('powershell -NoProfile -EncodedCommand ' + enc,
-    { env: Object.assign({}, process.env, { KANBAN_TITLE: title }), timeout: 8000 },
+  exec('powershell -NoProfile -EncodedCommand ' + enc, { timeout: 8000 },
     function (err, stdout) {
       if (err) return cb(false);
       cb(String(stdout).indexOf('FOCUSED') !== -1);
@@ -127,9 +127,10 @@ function tryFocusByTitle(title, cb) {
 // Claude TUI appears to swallow injected keys via conpty). So we just raise
 // the window and let the user Ctrl+Tab manually. cb('focused'|'raised'|false).
 function tryFocusTabCycle(title, cb) {
-  if (!title || title.length < 3) return cb(false);
+  if (!title) return cb(false);
+  const titleB64 = Buffer.from(title, 'utf16le').toString('base64');
   const script =
-    `$t=$env:KANBAN_TITLE; if(-not $t){Write-Output 'NORUN';exit};` +
+    `$t=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${titleB64}')); if(-not $t){Write-Output 'NORUN';exit};` +
     `Add-Type -TypeDefinition '${FOCUS_CS}';` +
     `if(-not (Get-Process claude -ErrorAction SilentlyContinue)){Write-Output 'NORUN';exit};` +
     `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match 'WindowsTerminal|cmd|powershell|pwsh|wezterm|alacritty|mintty' } | Select-Object -First 1;` +
@@ -138,8 +139,7 @@ function tryFocusTabCycle(title, cb) {
     `$cur=(Get-Process -Id $p.Id).MainWindowTitle;` +
     `if($cur -and $cur.ToLower().Contains($t.ToLower())){Write-Output 'FOCUSED'}else{Write-Output 'RAISED'}`;
   const enc = Buffer.from(script, 'utf16le').toString('base64');
-  exec('powershell -NoProfile -EncodedCommand ' + enc,
-    { env: Object.assign({}, process.env, { KANBAN_TITLE: title }), timeout: 12000 },
+  exec('powershell -NoProfile -EncodedCommand ' + enc, { timeout: 12000 },
     function (err, stdout) {
       if (err) return cb(false);
       var s = String(stdout);
@@ -235,7 +235,10 @@ const server = http.createServer(async (req, res) => {
       // resumed claude process never exits, so we must not await it)
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ opened: true, cwd }));
-      spawn('cmd', ['/c', 'start', 'Claude', '/D', cwd, 'cmd', '/K', 'claude', '--resume', id],
+      const safeCwd = String(cwd).replace(/"/g, '');
+      // cwd travels as a quoted string inside a single cmd argument — more
+      // robust for non-ASCII paths (e.g. E:\碳预算) than separate argv tokens
+      spawn('cmd', ['/c', `start "" /D "${safeCwd}" cmd /K claude --resume ${id}`],
         { detached: true, stdio: 'ignore', windowsHide: false }).unref();
     }
     // 1) active tab / own window title matches → focus it directly
