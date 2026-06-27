@@ -1,0 +1,20 @@
+{
+  "name": "claude-session-kanban",
+  "version": "1.0.0",
+  "description": "实时看板：监控本机各终端 Claude Code 会话的进展状态（运行中/等待确认/出错/等待输入/已结束）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "claude-code",
+    "kanban",
+    "monitor",
+    "sessions"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=16"
+  }
+}
