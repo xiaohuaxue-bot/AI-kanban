@@ -48,6 +48,31 @@
   .conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
   .conn.live .dot { background: var(--running); box-shadow: 0 0 6px var(--running); }
   .switch { display: flex; align-items: center; gap: 6px; color: var(--text-dim); cursor: pointer; user-select: none; }
+  .search { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 13px; width: 230px; outline: none; }
+  .search:focus { border-color: var(--idle); }
+  .stats-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text-dim); border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 14px; line-height: 1; }
+  .stats-btn:hover { color: var(--text); border-color: var(--text-faint); }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 30; }
+  .modal.open { display: flex; }
+  .modal-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; width: 520px; max-width: 92vw; max-height: 80vh; overflow-y: auto; }
+  .modal-head { display: flex; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--border); font-weight: 700; }
+  .stats-summary { padding: 12px 16px; color: var(--text-dim); border-bottom: 1px solid var(--border); }
+  .stats-proj { padding: 9px 16px; border-bottom: 1px solid var(--border); }
+  .stats-proj-name { font-weight: 600; font-size: 13px; }
+  .stats-proj-meta { font-size: 11px; color: var(--text-faint); font-weight: 400; }
+  .stats-proj-bar { height: 6px; background: #21262d; border-radius: 3px; margin: 5px 0; overflow: hidden; display: flex; }
+  .stats-proj-bar-active { height: 100%; background: var(--running); }
+  .stats-proj-bar-ended { height: 100%; background: var(--ended); }
+  .col-action { background: transparent; border: 1px solid var(--border); color: var(--text-dim); border-radius: 4px; padding: 2px 7px; font-size: 11px; cursor: pointer; margin-left: 8px; white-space: nowrap; }
+  .col-action:hover { color: var(--text); border-color: var(--text-faint); }
+  .archive-btn { cursor: pointer; opacity: .45; padding: 0 2px; }
+  .archive-btn:hover { opacity: 1; }
+  .link-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--idle); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+  .link-btn:hover { border-color: var(--idle); }
+  .archived-item { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
+  .archived-item .ai-name { flex: 1; min-width: 0; }
+  .archived-item .ai-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .archived-item .ai-meta { font-size: 11px; color: var(--text-faint); }
   .switch input { accent-color: var(--idle); }
 
   /* ---- board ---- */
@@ -69,6 +94,7 @@
     min-width: 290px;
   }
   .column.hidden { display: none; }
+  .card.hidden { display: none; }
   .col-head {
     display: flex;
     align-items: center;
@@ -244,8 +270,11 @@
 <header>
   <div class="logo"><span class="spark">●</span> Claude 会话看板</div>
   <div class="stat">活跃 <b id="stat-active">0</b> · 共 <b id="stat-total">0</b></div>
+  <input id="search" class="search" type="search" placeholder="🔍 搜索 项目/标题/内容…" autocomplete="off" />
   <div class="spacer"></div>
   <label class="switch"><input type="checkbox" id="show-history" /> 显示已结束</label>
+  <button id="stats-btn" class="stats-btn" title="统计">📊</button>
+  <button id="archived-btn" class="stats-btn" title="已归档">📦 <span id="archived-count">0</span></button>
   <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">连接中…</span></div>
 </header>
 
@@ -256,6 +285,20 @@
   <div class="drawer-head" id="drawer-head"></div>
   <div class="drawer-body" id="drawer-body"></div>
 </aside>
+
+<div id="stats-modal" class="modal">
+  <div class="modal-card">
+    <div class="modal-head"><span>📊 统计</span><button class="drawer-close" id="stats-close" style="margin-left:auto">×</button></div>
+    <div id="stats-body"></div>
+  </div>
+</div>
+
+<div id="archived-modal" class="modal">
+  <div class="modal-card">
+    <div class="modal-head"><span>📦 已归档</span><button class="drawer-close" id="archived-close" style="margin-left:auto">×</button></div>
+    <div id="archived-body"></div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -278,6 +321,16 @@
   var cards = new Map();        // sessionId -> card
   var elements = new Map();     // sessionId -> HTMLElement
   var showHistory = false;
+  // archived sessions — hidden from the board but never deleted from disk
+  var archived = new Set();
+  try { JSON.parse(localStorage.getItem("kanban:archived") || "[]").forEach(function (id) { archived.add(id); }); } catch (e) {}
+  function saveArchived() { try { localStorage.setItem("kanban:archived", JSON.stringify(Array.from(archived))); } catch (e) {} }
+  function archiveCard(id) { archived.add(id); saveArchived(); if (selectedId === id) closeDrawer(); reconcile(); }
+  function unarchiveCard(id) { archived.delete(id); saveArchived(); renderArchived(); reconcile(); }
+  function archiveAllEnded() {
+    cards.forEach(function (c) { if (c.status === "ended") archived.add(c.sessionId); });
+    saveArchived(); reconcile();
+  }
   var selectedId = null;
 
   var board = document.getElementById("board");
@@ -420,6 +473,10 @@
         '<div class="col-body" id="col-body-' + status + '"></div>';
       board.appendChild(col);
     });
+    var endedHead = document.querySelector("#col-ended .col-head");
+    if (endedHead) endedHead.insertAdjacentHTML("beforeend", '<button class="col-action" id="archive-all-btn" title="归档当前所有已结束会话">📦 归档全部</button>');
+    var aa = document.getElementById("archive-all-btn");
+    if (aa) aa.addEventListener("click", archiveAllEnded);
     applyHistoryVisibility();
   }
   function applyHistoryVisibility() {
@@ -465,7 +522,8 @@
       '<div class="reason">' + reason + "</div>" +
       tool +
       '<div class="card-row3"><span class="badge">' + meta.icon + " " + meta.label + "</span>" +
-      '<span class="tokens">' + tok + "</span>" + warn + "</div>"
+      '<span class="tokens">' + tok + "</span>" + warn +
+      '<span class="archive-btn" title="归档（仅在看板隐藏，不删除文件）">📦</span></div>'
     );
   }
   function makeCardEl(c) {
@@ -474,7 +532,10 @@
     el.dataset.id = c.sessionId;
     el.dataset.mtime = c.mtimeMs;
     el.innerHTML = cardInnerHTML(c);
-    el.addEventListener("click", function () { openDrawer(c.sessionId); });
+    el.addEventListener("click", function (e) {
+      if (e.target.classList.contains("archive-btn")) { archiveCard(c.sessionId); return; }
+      openDrawer(c.sessionId);
+    });
     return el;
   }
   function updateCardEl(el, c) {
@@ -483,12 +544,26 @@
     el.innerHTML = cardInnerHTML(c);
   }
 
+  var searchQuery = "";
+  function cardMatches(c) {
+    if (!searchQuery) return true;
+    var hay = [c.projectName, c.title, c.statusReason, c.lastAssistantText,
+      c.lastTool ? c.lastTool.name + " " + (c.lastTool.inputPreview || "") : "",
+      c.lastUserPrompt ? c.lastUserPrompt.text : ""].join(" ").toLowerCase();
+    return hay.indexOf(searchQuery) !== -1;
+  }
+  var searchInput = document.getElementById("search");
+  if (searchInput) searchInput.addEventListener("input", function (e) {
+    searchQuery = e.target.value.trim().toLowerCase();
+    reconcile();
+  });
+
   // ---- reconcile ----
   function reconcile() {
     var seen = new Set();
     cards.forEach(function (c) {
-      if (!showHistory && c.status === "ended") return;
       seen.add(c.sessionId);
+      var hide = archived.has(c.sessionId) || (!showHistory && c.status === "ended") || !cardMatches(c);
       var el = elements.get(c.sessionId);
       var desired = colEl(c.status);
       if (!desired) return;
@@ -501,6 +576,7 @@
         updateCardEl(el, c);
         if (el.parentNode !== desired) desired.appendChild(el);
       }
+      el.classList.toggle("hidden", hide);
     });
     // drop vanished
     elements.forEach(function (el, id) {
@@ -518,8 +594,9 @@
     refreshAgo();
     if (selectedId) {
       if (!cards.has(selectedId)) closeDrawer();
-      else renderDrawerHead(cards.get(selectedId));
+      else { renderDrawerHead(cards.get(selectedId)); appendNewMessages(); }
     }
+    if (statsModal.classList.contains("open")) renderStats();
   }
 
   function updateCounts() {
@@ -530,12 +607,14 @@
     });
     COLUMN_ORDER.forEach(function (status) {
       var body = colEl(status);
-      var n = body ? body.querySelectorAll(".card").length : 0;
+      var n = body ? body.querySelectorAll(".card:not(.hidden)").length : 0;
       var cnt = document.getElementById("cnt-" + status);
       if (cnt) cnt.textContent = n;
     });
     document.getElementById("stat-active").textContent = active;
     document.getElementById("stat-total").textContent = total;
+    var ac = document.getElementById("archived-count");
+    if (ac) ac.textContent = archived.size;
   }
 
   function refreshAgo() {
@@ -565,7 +644,7 @@
     scrim.classList.remove("open");
     elements.forEach(function (el) { el.classList.remove("selected"); });
   }
-  var drawerState = { sessionId: null, offset: 0, total: 0, loading: false, done: false };
+  var drawerState = { sessionId: null, offset: 0, total: 0, loading: false, done: false, lastSeenMtime: 0 };
   var drawerMessages = [];
 
   function renderDrawerHead(c) {
@@ -600,6 +679,36 @@
     if (scrollMode === "bottom") drawerBody.scrollTop = drawerBody.scrollHeight;
     else if (scrollMode === "keep") drawerBody.scrollTop = prevT + (drawerBody.scrollHeight - prevH);
   }
+  // fingerprint a message so we can dedupe when appending newly-arrived ones
+  function msgKey(m) {
+    return (m.ts || "") + "" + (m.role || "") + "" +
+      (m.kind === "tool_use" ? "tu:" + (m.name || "") : (m.kind || "")) + "" +
+      String(m.text || m.input || m.name || "").slice(0, 60);
+  }
+  // While the open session is still running, append messages that arrived
+  // since the last seen mtime. Keeps scroll position unless already at bottom.
+  async function appendNewMessages() {
+    if (!drawerState.sessionId || drawerState.loading) return;
+    var card = cards.get(drawerState.sessionId);
+    if (!card) return;
+    if (drawerState.lastSeenMtime && card.mtimeMs <= drawerState.lastSeenMtime) return;
+    drawerState.loading = true;
+    try {
+      var r = await fetch("/api/session/" + encodeURIComponent(drawerState.sessionId) + "/messages?limit=80");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      var d = await r.json();
+      drawerState.lastSeenMtime = card.mtimeMs;
+      var have = new Set(drawerMessages.map(msgKey));
+      var fresh = (d.messages || []).filter(function (m) { return !have.has(msgKey(m)); });
+      if (fresh.length) {
+        var atBottom = drawerBody.scrollTop + drawerBody.clientHeight >= drawerBody.scrollHeight - 80;
+        drawerMessages = drawerMessages.concat(fresh);
+        drawerState.total = d.total;
+        renderStream(atBottom ? "bottom" : "keep");
+      }
+    } catch (e) { /* ignore — next reconcile retries */ }
+    drawerState.loading = false;
+  }
   async function loadDrawerTail() {
     if (!drawerState.sessionId) return;
     drawerState.loading = true;
@@ -611,6 +720,8 @@
       drawerState.offset = d.offset;
       drawerState.total = d.total;
       drawerState.done = !d.hasMore;
+      var c0 = cards.get(drawerState.sessionId);
+      drawerState.lastSeenMtime = c0 ? c0.mtimeMs : 0;
       renderStream("bottom");
     } catch (e) {
       drawerBody.innerHTML = '<div class="stream-status">加载失败：' + esc(e.message) + "</div>";
@@ -669,6 +780,76 @@
     showHistory = e.target.checked;
     applyHistoryVisibility();
     reconcile();
+  });
+
+  // ---- stats modal ----
+  var statsModal = document.getElementById("stats-modal");
+  function computeStats() {
+    var active = 0, today = 0, total = 0, byProj = {};
+    var nowT = new Date(); nowT.setHours(0, 0, 0, 0); nowT = nowT.getTime();
+    cards.forEach(function (c) {
+      total++;
+      var live = c.status !== "ended";
+      if (live) active++;
+      var d = new Date(c.mtimeMs); d.setHours(0, 0, 0, 0);
+      var isToday = d.getTime() === nowT;
+      if (isToday) today++;
+      var p = c.projectName || "(未知)";
+      if (!byProj[p]) byProj[p] = { total: 0, active: 0, today: 0 };
+      byProj[p].total++;
+      if (live) byProj[p].active++;
+      if (isToday) byProj[p].today++;
+    });
+    return { active: active, today: today, total: total, byProj: byProj };
+  }
+  function renderStats() {
+    var s = computeStats();
+    var arr = Object.keys(s.byProj).map(function (p) { var v = s.byProj[p]; return { name: p, total: v.total, active: v.active, today: v.today }; });
+    arr.sort(function (a, b) { return b.total - a.total; });
+    var maxTotal = arr.length ? arr[0].total : 1;
+    var html = '<div class="stats-summary">🟢 活跃 <b style="color:var(--text)">' + s.active + '</b> · 📅 今日 <b style="color:var(--text)">' + s.today + '</b> · 📁 共 <b style="color:var(--text)">' + s.total + '</b> 个会话 · ' + arr.length + " 个项目</div>";
+    arr.forEach(function (p) {
+      var totalPct = Math.max(4, Math.round(p.total / maxTotal * 100));
+      var actFrac = p.total ? p.active / p.total : 0;
+      html += '<div class="stats-proj"><div class="stats-proj-name">' + esc(p.name) + ' <span class="stats-proj-meta">' + p.total + " 个 · 活跃 " + p.active + (p.today ? " · 今日 " + p.today : "") + "</span></div>";
+      html += '<div class="stats-proj-bar" style="width:' + totalPct + '%"><div class="stats-proj-bar-active" style="width:' + (actFrac * 100) + '%"></div><div class="stats-proj-bar-ended" style="width:' + ((1 - actFrac) * 100) + '%"></div></div>';
+      html += "</div>";
+    });
+    document.getElementById("stats-body").innerHTML = html;
+  }
+  function openStats() { renderStats(); statsModal.classList.add("open"); }
+  function closeStats() { statsModal.classList.remove("open"); }
+  document.getElementById("stats-btn").addEventListener("click", function () {
+    if (statsModal.classList.contains("open")) closeStats(); else openStats();
+  });
+  document.getElementById("stats-close").addEventListener("click", closeStats);
+  statsModal.addEventListener("click", function (e) { if (e.target === statsModal) closeStats(); });
+
+  // ---- archived modal ----
+  var archivedModal = document.getElementById("archived-modal");
+  function renderArchived() {
+    var list = [];
+    cards.forEach(function (c) { if (archived.has(c.sessionId)) list.push(c); });
+    list.sort(function (a, b) { return b.mtimeMs - a.mtimeMs; });
+    var html = '<div class="stats-summary">已归档 ' + list.length + " 个会话" + (list.length ? ' <button class="link-btn" id="unarchive-all" style="float:right">全部恢复</button>' : "") + "</div>";
+    if (!list.length) html += '<div class="stream-status">暂无已归档会话</div>';
+    list.forEach(function (c) {
+      html += '<div class="archived-item"><div class="ai-name"><div class="ai-title">' + esc(c.projectName) + " · " + esc(c.title) + '</div><div class="ai-meta">' + relTime(c.mtimeMs) + "</div></div>" +
+        '<button class="link-btn" data-unarchive="' + esc(c.sessionId) + '">恢复</button></div>';
+    });
+    document.getElementById("archived-body").innerHTML = html;
+    var ua = document.getElementById("unarchive-all");
+    if (ua) ua.addEventListener("click", function () { archived.clear(); saveArchived(); renderArchived(); reconcile(); });
+  }
+  function openArchived() { renderArchived(); archivedModal.classList.add("open"); }
+  document.getElementById("archived-btn").addEventListener("click", function () {
+    if (archivedModal.classList.contains("open")) archivedModal.classList.remove("open"); else openArchived();
+  });
+  document.getElementById("archived-close").addEventListener("click", function () { archivedModal.classList.remove("open"); });
+  archivedModal.addEventListener("click", function (e) { if (e.target === archivedModal) archivedModal.classList.remove("open"); });
+  document.getElementById("archived-body").addEventListener("click", function (e) {
+    var t = e.target.getAttribute && e.target.getAttribute("data-unarchive");
+    if (t) unarchiveCard(t);
   });
 
   // ---- SSE ----
