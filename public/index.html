@@ -67,6 +67,8 @@
   .col-action:hover { color: var(--text); border-color: var(--text-faint); }
   .archive-btn { cursor: pointer; opacity: .45; padding: 0 2px; }
   .archive-btn:hover { opacity: 1; }
+  .open-cli-btn { cursor: pointer; opacity: .5; padding: 0 4px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11px; color: var(--text-dim); border: 1px solid transparent; border-radius: 3px; }
+  .open-cli-btn:hover { opacity: 1; color: var(--running); border-color: var(--border); }
   .link-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--idle); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .link-btn:hover { border-color: var(--idle); }
   .archived-item { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
@@ -331,6 +333,25 @@
     cards.forEach(function (c) { if (c.status === "ended") archived.add(c.sessionId); });
     saveArchived(); reconcile();
   }
+  // open a terminal in the session's cwd and resume it via `claude --resume`
+  async function openCli(id, btn) {
+    var prev = btn ? btn.textContent : "";
+    if (btn) btn.textContent = "…";
+    try {
+      var r = await fetch("/api/open-terminal?sessionId=" + encodeURIComponent(id));
+      var d = await r.json();
+      if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+      if (btn) {
+        btn.textContent = d.focused ? "🔍" : (d.focusedWindow ? "🖥" : "✓");
+        setTimeout(function () { btn.textContent = prev; }, 1500);
+      }
+      // 故意不弹 alert：alert 会让浏览器抢回前台，把刚前置的终端又盖住。
+      // 多标签时由用户自己 Ctrl+Tab 切换；按钮短暂显示 🖥 作为轻量提示。
+    } catch (e) {
+      if (btn) btn.textContent = prev;
+      console.warn("openCli failed:", e.message);
+    }
+  }
   var selectedId = null;
 
   var board = document.getElementById("board");
@@ -523,7 +544,8 @@
       tool +
       '<div class="card-row3"><span class="badge">' + meta.icon + " " + meta.label + "</span>" +
       '<span class="tokens">' + tok + "</span>" + warn +
-      '<span class="archive-btn" title="归档（仅在看板隐藏，不删除文件）">📦</span></div>'
+      '<span class="archive-btn" title="归档（仅在看板隐藏，不删除文件）">📦</span>' +
+      '<span class="open-cli-btn" title="前置该会话的终端窗口；多标签时请手动 Ctrl+Tab 切换">>_</span></div>'
     );
   }
   function makeCardEl(c) {
@@ -534,6 +556,7 @@
     el.innerHTML = cardInnerHTML(c);
     el.addEventListener("click", function (e) {
       if (e.target.classList.contains("archive-btn")) { archiveCard(c.sessionId); return; }
+      if (e.target.classList.contains("open-cli-btn")) { openCli(c.sessionId, e.target); return; }
       openDrawer(c.sessionId);
     });
     return el;
