@@ -6,9 +6,32 @@
 const http = require('http');
 const fsp = require('fs/promises');
 const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { scanSessions, parseAllMessages, diff, CONFIG, COLUMN_ORDER, STATUS_META } = require('./lib/sessions');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : CONFIG.PORT;
+// Bind address: default 127.0.0.1 (localhost only). Set HOST=0.0.0.0 to expose on
+// the LAN so a phone on the same Wi-Fi can reach the dashboard.
+const HOST = process.env.HOST || '127.0.0.1';
+// Access token: empty = auth disabled (default, localhost-only). Set AUTH_TOKEN to
+// require a cookie login before any page/SSE/API access — needed once HOST=0.0.0.0.
+const AUTH_TOKEN = process.env.AUTH_TOKEN || '';
+// Remote-Claude feature: let the web UI send prompts that drive `claude -p` headlessly
+// and stream the result back. OFF by default. Requires ENABLE_REMOTE_CLAUDE=1 AND an
+// AUTH_TOKEN (remote → tools → effectively RCE, so never enable without auth).
+const ENABLE_REMOTE_CLAUDE = process.env.ENABLE_REMOTE_CLAUDE === '1';
+const REMOTE_DEFAULT_CWD = process.env.REMOTE_CLAUDE_DEFAULT_CWD || __dirname;
+const REMOTE_PERMISSION_MODE = process.env.REMOTE_CLAUDE_PERMISSION_MODE || 'bypass'; // bypass|acceptEdits|dontAsk
+const REMOTE_ALLOWED_TOOLS = process.env.REMOTE_CLAUDE_ALLOWED_TOOLS || ''; // comma-list → --allowedTools
+const REMOTE_MAX_MS = Number(process.env.REMOTE_CLAUDE_MAX_MS) || 10 * 60 * 1000;
+const REMOTE_RESTRICT_CWDS = process.env.REMOTE_CLAUDE_RESTRICT_CWDS === '1';
+const REMOTE_BIN = process.env.CLAUDE_BIN || 'claude';
+if (ENABLE_REMOTE_CLAUDE && !AUTH_TOKEN) {
+  console.error('[remote-claude] ENABLE_REMOTE_CLAUDE=1 要求同时设置 AUTH_TOKEN（远程可执行工具≈RCE）。已强制关闭远程功能。');
+}
+const REMOTE_ENABLED = ENABLE_REMOTE_CLAUDE && !!AUTH_TOKEN;
 const POLL_MS = CONFIG.POLL_MS;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -72,7 +95,320 @@ async function tick() {
   }
 }
 
+// ---- access-token auth (env-gated; fully disabled when AUTH_TOKEN is unset) ----
+// Cookie-based so it works with EventSource (which cannot send custom headers):
+// visit the page once, POST /auth sets an HttpOnly cookie, then every later
+// request (static, SSE, /api/*) carries it automatically.
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    if (k) out[k] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+// constant-time compare so token guesses don't leak length/prefix via timing
+function tokenEquals(a, b) {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  try { return crypto.timingSafeEqual(ba, bb); } catch { return false; }
+}
+
+function isAuthorized(req) {
+  if (!AUTH_TOKEN) return true; // auth disabled
+  return tokenEquals(parseCookies(req).kanban_token || '', AUTH_TOKEN);
+}
+
+function readBody(req, limit = 4096) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > limit) { req.destroy(); resolve(''); }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', () => resolve(''));
+  });
+}
+
+async function handleAuth(req, res) {
+  let token = null;
+  if (req.method === 'GET') {
+    try { token = new URL(req.url, 'http://localhost').searchParams.get('token'); }
+    catch { token = null; }
+  } else if (req.method === 'POST') {
+    token = new URLSearchParams(await readBody(req)).get('token') || null;
+  }
+  if (token && tokenEquals(token, AUTH_TOKEN)) {
+    res.writeHead(302, {
+      'Set-Cookie': `kanban_token=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; SameSite=Lax; HttpOnly`,
+      Location: '/',
+    });
+    res.end();
+  } else {
+    res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(loginHtml(true));
+  }
+}
+
+function loginHtml(failed) {
+  return `<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>登录 · Claude 会话看板</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--dim:#8b949e;--idle:#58a6ff;--error:#f85149}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,sans-serif;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:24px;width:100%;max-width:320px}
+  h1{font-size:16px;margin:0 0 4px}
+  .sub{color:var(--dim);font-size:13px;margin:0 0 18px}
+  label{display:block;font-size:12px;color:var(--dim);margin-bottom:6px}
+  input{width:100%;background:#0d1117;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:10px 12px;font-size:16px;outline:none}
+  input:focus{border-color:var(--idle)}
+  button{margin-top:14px;width:100%;background:var(--idle);color:#0d1117;border:0;border-radius:6px;padding:10px;font-size:14px;font-weight:600;cursor:pointer}
+  .err{color:var(--error);font-size:12px;margin-top:12px;text-align:center}
+</style></head>
+<body>
+<form class="card" method="POST" action="/auth">
+  <h1><span style="color:var(--idle)">●</span> Claude 会话看板</h1>
+  <p class="sub">请输入访问令牌</p>
+  <label for="t">令牌</label>
+  <input id="t" name="token" type="password" autocomplete="current-password" autofocus required />
+  <button type="submit">进入</button>${failed ? '\n  <div class="err">令牌错误，请重试</div>' : ''}
+</form>
+</body></html>`;
+}
+
+// non-internal IPv4s, for printing a ready-to-type phone URL when HOST=0.0.0.0.
+// Skips 169.254.* (APIPA link-local — only assigned on DHCP failure, unreachable
+// from a phone) to keep the hint free of VMware/virtual adapter noise.
+function listLanIps() {
+  const ips = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const n of nets[name] || []) {
+      if (n && !n.internal && n.family === 'IPv4' && !n.address.startsWith('169.254.')) {
+        ips.push(n.address);
+      }
+    }
+  }
+  return ips;
+}
+
+// ---- remote-claude: spawn `claude -p` headlessly and stream output to browsers ----
+const activeChildren = new Map(); // sessionId -> { child, startedAt, cwd, timer }
+
+function broadcastStream(payload) {
+  for (const res of clients) {
+    try { sseSend(res, 'stream', payload); }
+    catch { clients.delete(res); }
+  }
+}
+
+function emitMsg(sessionId, msg) {
+  broadcastStream({ sessionId, phase: 'message', msg, done: false });
+}
+
+function jsonRes(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+async function readJson(req) {
+  try { return JSON.parse((await readBody(req, 65536)) || '{}'); }
+  catch { return {}; }
+}
+
+function safeJson(v) {
+  try { return typeof v === 'string' ? v : JSON.stringify(v); } catch { return String(v); }
+}
+
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((b) => (b && b.type === 'text' ? b.text : '')).join('');
+  try { return JSON.stringify(content); } catch { return String(content); }
+}
+
+function buildPermissionArgs() {
+  if (REMOTE_ALLOWED_TOOLS) {
+    return ['--allowedTools', ...REMOTE_ALLOWED_TOOLS.split(',').map((s) => s.trim()).filter(Boolean)];
+  }
+  if (REMOTE_PERMISSION_MODE === 'acceptEdits' || REMOTE_PERMISSION_MODE === 'dontAsk') {
+    return ['--permission-mode', REMOTE_PERMISSION_MODE];
+  }
+  return ['--dangerously-skip-permissions']; // bypass (default)
+}
+
+function knownCwds() {
+  const set = new Set();
+  for (const c of lastCards) if (c.projectPath) set.add(c.projectPath);
+  return Array.from(set);
+}
+
+// Parse one stream-json NDJSON line from claude stdout → stream SSE events.
+// Defensive: never throws on a malformed/unknown line. Per-token deltas are NOT
+// forwarded (too noisy); only full messages (assistant/user/result) + init, which
+// gives one event per agentic step — good enough for live UX. See plan.
+function handleClaudeLine(line, sessionId) {
+  if (!line) return;
+  let obj;
+  try { obj = JSON.parse(line); }
+  catch { emitMsg(sessionId, { role: 'system', kind: 'stderr', text: line }); return; }
+
+  const t = obj.type;
+  if (t === 'system') {
+    if (obj.subtype === 'init') {
+      emitMsg(sessionId, { role: 'system', kind: 'init', text: '已启动' + (obj.model ? ' · 模型 ' + obj.model : '') });
+    }
+    return; // status / thinking_tokens / api_retry → ignored (noisy/redundant)
+  }
+  if (t === 'assistant') {
+    for (const b of (obj.message && obj.message.content) || []) {
+      if (!b) continue;
+      if (b.type === 'text') emitMsg(sessionId, { role: 'assistant', kind: 'assistant', text: b.text || '' });
+      else if (b.type === 'thinking') emitMsg(sessionId, { role: 'assistant', kind: 'thinking', text: b.thinking || '' });
+      else if (b.type === 'tool_use') emitMsg(sessionId, { role: 'assistant', kind: 'tool_use', name: b.name || '?', input: safeJson(b.input) });
+    }
+    return;
+  }
+  if (t === 'user') {
+    for (const b of (obj.message && obj.message.content) || []) {
+      if (b && b.type === 'tool_result') {
+        emitMsg(sessionId, { role: 'tool', kind: b.is_error ? 'error' : 'tool_result', text: toolResultText(b.content) });
+      }
+    }
+    return;
+  }
+  if (t === 'result') {
+    const secs = obj.duration_ms ? Math.round(obj.duration_ms / 1000) + 's' : '';
+    emitMsg(sessionId, { role: 'system', kind: 'done', text: '完成' + (secs ? ' · 用时 ' + secs : '') });
+    return;
+  }
+  console.warn('[claude-line] unknown:', String(line).slice(0, 200));
+}
+
+// Spawn claude -p, stream stdout/stderr line-by-line to all browsers via SSE.
+function runClaude(args, { cwd, sessionId, input }) {
+  const isWin = process.platform === 'win32';
+  const childEnv = Object.assign({}, process.env, {
+    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(REMOTE_MAX_MS),
+  });
+  let child;
+  try {
+    child = spawn(REMOTE_BIN, args, { cwd, env: childEnv, shell: isWin });
+  } catch (e) {
+    emitMsg(sessionId, { role: 'system', kind: 'stderr', text: '无法启动 claude：' + (e && e.message) });
+    broadcastStream({ sessionId, phase: 'end', msg: null, done: true, exitCode: -1 });
+    return null;
+  }
+  const timer = setTimeout(() => {
+    try { child.kill('SIGTERM'); } catch {}
+    setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 3000);
+  }, REMOTE_MAX_MS);
+  activeChildren.set(sessionId, { child, startedAt: Date.now(), cwd, timer });
+  broadcastStream({ sessionId, phase: 'start', msg: null, done: false });
+
+  let outBuf = '', errBuf = '';
+  child.stdout.on('data', (chunk) => {
+    outBuf += chunk.toString();
+    let i;
+    while ((i = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, i).replace(/\r$/, '');
+      outBuf = outBuf.slice(i + 1);
+      handleClaudeLine(line, sessionId);
+    }
+  });
+  child.stderr.on('data', (chunk) => {
+    errBuf += chunk.toString();
+    let i;
+    while ((i = errBuf.indexOf('\n')) >= 0) {
+      const line = errBuf.slice(0, i).replace(/\r$/, '');
+      errBuf = errBuf.slice(i + 1);
+      if (line.trim()) emitMsg(sessionId, { role: 'system', kind: 'stderr', text: line });
+    }
+  });
+  child.on('error', (e) => emitMsg(sessionId, { role: 'system', kind: 'stderr', text: '进程错误：' + (e && e.message) }));
+  child.on('close', (code) => {
+    clearTimeout(timer);
+    if (outBuf.trim()) handleClaudeLine(outBuf, sessionId);
+    if (errBuf.trim()) emitMsg(sessionId, { role: 'system', kind: 'stderr', text: errBuf.trim() });
+    activeChildren.delete(sessionId);
+    broadcastStream({ sessionId, phase: 'end', msg: null, done: true, exitCode: code == null ? -1 : code });
+  });
+  // Feed the prompt via stdin (avoids cmd-line arg quoting/space/special-char issues,
+  // especially under shell:true on Windows where spaces split the message).
+  try {
+    if (input) child.stdin.write(input);
+    child.stdin.end();
+  } catch (e) {
+    emitMsg(sessionId, { role: 'system', kind: 'stderr', text: '写入 claude stdin 失败：' + (e && e.message) });
+  }
+  child.stdin.on('error', () => {}); // suppress EPIPE if claude exits before reading stdin
+  return child;
+}
+
+// (A) continue an existing session: claude -p --resume <id> in that session's cwd
+async function handleSessionSend(req, res, id) {
+  if (!REMOTE_ENABLED) return jsonRes(res, 404, { error: 'remote claude disabled' });
+  const msg = ((await readJson(req)).message || '').toString();
+  if (!msg.trim()) return jsonRes(res, 400, { error: 'empty message' });
+  const card = lastCards.find((c) => c.sessionId === id);
+  if (!card) return jsonRes(res, 404, { error: 'session not found' });
+  if (!card.projectPath) return jsonRes(res, 409, { error: '该会话无 cwd，无法续接' });
+  if (activeChildren.has(id)) return jsonRes(res, 409, { error: '该会话已有任务在运行，请等它结束' });
+  if (card.status === 'running' || card.status === 'waiting') {
+    return jsonRes(res, 409, { error: '会话忙（' + card.status + '），请等当前轮次结束' });
+  }
+  const args = ['-p', '--resume', id, '--output-format', 'stream-json', '--verbose', ...buildPermissionArgs()];
+  runClaude(args, { cwd: card.projectPath, sessionId: id, input: msg });
+  jsonRes(res, 200, { ok: true, sessionId: id, cwd: card.projectPath });
+}
+
+// (B) new task: claude -p --session-id <fresh uuid> in chosen/default cwd
+async function handleNewTask(req, res) {
+  if (!REMOTE_ENABLED) return jsonRes(res, 404, { error: 'remote claude disabled' });
+  const body = await readJson(req);
+  const msg = (body.message || '').toString();
+  if (!msg.trim()) return jsonRes(res, 400, { error: 'empty message' });
+  let cwd = (body.cwd || '').toString() || REMOTE_DEFAULT_CWD;
+  if (REMOTE_RESTRICT_CWDS) {
+    const known = knownCwds();
+    if (!known.includes(cwd)) return jsonRes(res, 400, { error: 'cwd 不在已知项目路径内', allowed: known });
+  }
+  const newId = crypto.randomUUID();
+  const args = ['-p', '--session-id', newId, '--output-format', 'stream-json', '--verbose', ...buildPermissionArgs()];
+  runClaude(args, { cwd, sessionId: newId, input: msg });
+  jsonRes(res, 200, { ok: true, sessionId: newId, cwd });
+}
+
 const server = http.createServer(async (req, res) => {
+  const urlPath = req.url.split('?')[0];
+
+  // ---- access-token gate (only active when AUTH_TOKEN is set) ----
+  if (AUTH_TOKEN) {
+    if (urlPath === '/auth') return handleAuth(req, res);
+    if (!isAuthorized(req)) {
+      if (urlPath.startsWith('/api/')) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(loginHtml(false));
+      }
+      return;
+    }
+  }
+
   if (req.url === '/api/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -95,6 +431,22 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, sessions: lastCards.length }));
     return;
+  }
+  // ---- remote-claude feature ----
+  if (req.method === 'GET' && urlPath === '/api/remote') {
+    jsonRes(res, 200, {
+      enabled: REMOTE_ENABLED,
+      defaultCwd: REMOTE_DEFAULT_CWD,
+      cwds: knownCwds(),
+      permissionMode: REMOTE_ALLOWED_TOOLS ? 'allowlist' : REMOTE_PERMISSION_MODE,
+    });
+    return;
+  }
+  if (req.method === 'POST') {
+    let purl; try { purl = new URL(req.url, 'http://localhost'); } catch { purl = null; }
+    if (purl && purl.pathname === '/api/task') return handleNewTask(req, res);
+    const sm = purl && purl.pathname.match(/^\/api\/session\/([^/]+)\/send$/);
+    if (sm) return handleSessionSend(req, res, decodeURIComponent(sm[1]));
   }
   // GET /api/session/:id/messages?offset=&limit= — paginated full conversation
   if (req.url.startsWith('/api/session/')) {
@@ -149,10 +501,20 @@ setInterval(() => {
 // one initial scan so the first client gets data, then start the poll loop
 tick().then(() => {
   setInterval(tick, POLL_MS);
-  server.listen(PORT, '127.0.0.1', () => {
+  server.listen(PORT, HOST, () => {
     console.log('');
     console.log(`  🟢  Claude 会话看板已启动：  http://localhost:${PORT}`);
+    if (HOST === '0.0.0.0') {
+      for (const ip of listLanIps()) {
+        console.log(`  📱  手机（同一 Wi-Fi）：    http://${ip}:${PORT}`);
+      }
+    }
+    console.log(`      监听地址：${HOST}${AUTH_TOKEN ? '   🔒 已开启令牌鉴权' : '   ⚠ 未设 AUTH_TOKEN，无鉴权'}`);
     console.log(`      监听目录：${CONFIG.PROJECTS_DIR}`);
+    console.log(`      远程 Claude：${REMOTE_ENABLED ? '✅ 已开启 (mode=' + (REMOTE_ALLOWED_TOOLS ? 'allowlist' : REMOTE_PERMISSION_MODE) + ')' : '— 未开启 (设 ENABLE_REMOTE_CLAUDE=1 + AUTH_TOKEN)'}`);
+    if (REMOTE_ENABLED && HOST !== '127.0.0.1') {
+      console.log('      ⚠ 远程 Claude 已对外暴露：明文 HTTP 下令牌/提示可被抓包，建议仅家用 Wi-Fi 或套 Tailscale/TLS。');
+    }
     console.log(`      轮询间隔：${POLL_MS}ms   （Ctrl+C 退出）`);
     console.log('');
   });

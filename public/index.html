@@ -27,6 +27,8 @@
     font-family: -apple-system, "Segoe UI", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
     font-size: 13px;
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
   /* ---- top bar ---- */
@@ -38,6 +40,7 @@
     background: linear-gradient(180deg, #161b22, #0d1117);
     border-bottom: 1px solid var(--border);
     height: 52px;
+    flex: 0 0 auto;
   }
   header .logo { font-size: 15px; font-weight: 700; letter-spacing: .5px; }
   header .logo .spark { color: var(--running); }
@@ -80,7 +83,8 @@
     display: flex;
     gap: 12px;
     padding: 12px;
-    height: calc(100% - 52px);
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-x: auto;
     overflow-y: hidden;
   }
@@ -205,6 +209,8 @@
     display: flex; flex-direction: column; z-index: 21;
   }
   .drawer.open { transform: translateX(0); }
+  .drawer-resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 10px; cursor: col-resize; z-index: 25; background: transparent; transition: background .12s; }
+  .drawer-resizer:hover, .drawer-resizer.active { background: var(--idle); }
   .drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--border); }
   .drawer-head .dh-row { display: flex; align-items: flex-start; gap: 8px; }
   .drawer-head .dh-title { font-size: 15px; font-weight: 700; flex: 1; line-height: 1.35; }
@@ -213,12 +219,29 @@
     border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-size: 16px; line-height: 1;
   }
   .drawer-close:hover { color: var(--text); }
+  .drawer-pin {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text-dim);
+    border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-size: 14px; line-height: 1;
+    opacity: .55; transition: opacity .12s, transform .12s, color .12s;
+  }
+  .drawer-pin:hover { opacity: .95; color: var(--text); }
+  .drawer-pin.active { opacity: 1; color: var(--idle); border-color: var(--idle); transform: rotate(-25deg); }
+  .drawer.pinned { box-shadow: 0 0 0 1px var(--idle), 0 8px 30px rgba(0,0,0,.55); }
   .drawer-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; color: var(--text-dim); font-size: 12px; }
   .drawer-meta b { color: var(--text); font-weight: 600; }
   .drawer-reason { margin-top: 8px; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: var(--panel-2); }
   .drawer-body { flex: 1; overflow-y: auto; padding: 12px 16px; }
   .drawer-body h4 { margin: 0 0 8px; color: var(--text-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
   .stream-status { text-align: center; color: var(--text-faint); font-size: 11px; padding: 10px 0; }
+  /* 可折叠消息（工具调用 / 工具结果 / 思考）：默认收起，点击 role 行展开 */
+  .msg.collapsible > .role { cursor: pointer; user-select: none; display: flex; align-items: baseline; gap: 6px; margin-bottom: 0; padding: 3px 6px; border-radius: 5px; }
+  .msg.collapsible > .role:hover { background: var(--panel-2); color: var(--text-dim); }
+  .msg.collapsible > .role::before { content: "▸"; color: var(--text-faint); font-size: 10px; line-height: 1; flex-shrink: 0; transition: transform .12s ease; }
+  .msg.collapsible.open > .role::before { transform: rotate(90deg); }
+  .msg.collapsible > .body { display: none; margin-top: 4px; }
+  .msg.collapsible.open > .body { display: block; }
+  .msg .role .rn { color: var(--text-dim); font-weight: 600; white-space: nowrap; }
+  .msg .role .rp { color: var(--text-faint); font-weight: 400; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
   .msg { margin-bottom: 10px; }
   .msg .role { font-size: 11px; color: var(--text-faint); margin-bottom: 2px; }
   .msg .body {
@@ -264,6 +287,72 @@
   ::-webkit-scrollbar { width: 9px; height: 9px; }
   ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---- responsive: phone / narrow screens ----
+     Board stacks into one vertical scroll; header compacts to two rows
+     (logo + buttons + connection up top, search full-width below); drawer
+     becomes a full-width panel. Desktop layout (>900px) is untouched. */
+  @media (max-width: 900px) and (min-width: 641px) {
+    /* small laptops / portrait tablets: keep the horizontal board, just trim widths */
+    .column { flex-basis: 260px; min-width: 260px; }
+    .search { width: 160px; }
+  }
+  @media (max-width: 640px) {
+    header {
+      height: auto;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 10px;
+    }
+    .logo { order: 1; font-size: 14px; }
+    .stats-btn { order: 2; padding: 5px 8px; }
+    #archived-btn { order: 3; }
+    .conn { order: 4; margin-left: auto; }
+    .search { order: 5; width: auto; flex: 1 1 100%; min-width: 0; }
+    .stat { display: none; }            /* totals already shown per-column; drop the text to save space */
+    .switch { display: none; }          /* "显示已结束" is a power toggle — hide on mobile */
+    .spacer { display: none; }
+
+    main {
+      flex-direction: column;
+      overflow-x: hidden;
+      overflow-y: auto;
+      padding: 8px;
+      gap: 8px;
+    }
+    .column {
+      flex: 0 0 auto;
+      width: 100%;
+      min-width: 0;
+    }
+    .col-head { position: static; }     /* avoid stacked sticky headers inside the single scroll */
+    .col-body { overflow-y: visible; }  /* one scroll surface (main), not per-column */
+
+    .drawer { width: 100%; max-width: 100%; }
+    .drawer-resizer { display: none; }  /* edge-drag isn't useful on touch */
+
+    .card .proj { max-width: none; }    /* project name may use the full card width */
+  }
+
+  /* ---- remote-claude: drawer composer + new-task modal ---- */
+  .drawer-composer { flex: 0 0 auto; display: none; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--panel-2); align-items: flex-end; }
+  .drawer-composer.show { display: flex; }
+  .drawer-composer textarea { flex: 1 1 auto; min-height: 44px; max-height: 140px; resize: vertical; background: #0d1117; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; outline: none; }
+  .drawer-composer textarea:focus { border-color: var(--idle); }
+  .drawer-composer button { flex: 0 0 auto; background: var(--idle); color: #0d1117; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .drawer-composer button:disabled { opacity: .5; cursor: not-allowed; }
+  .msg.live .body { color: var(--text-dim); }
+  .thinking-dot.pulse { animation: pulse 1.6s ease-in-out infinite; }
+  .newtask-row { display: flex; flex-direction: column; gap: 4px; margin: 14px 16px; }
+  .newtask-row label { font-size: 12px; color: var(--text-dim); }
+  .newtask-row textarea, .newtask-row select { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; outline: none; }
+  .newtask-row textarea:focus, .newtask-row select:focus { border-color: var(--idle); }
+  .newtask-row textarea { min-height: 96px; resize: vertical; }
+  .newtask-submit { width: 100%; background: var(--idle); color: #0d1117; border: 0; border-radius: 6px; padding: 9px; font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 8px; }
+  @media (max-width: 640px) {
+    .drawer-composer { padding: 8px; }
+    .newtask-row { margin: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -275,6 +364,7 @@
   <label class="switch"><input type="checkbox" id="show-history" /> 显示已结束</label>
   <button id="stats-btn" class="stats-btn" title="统计">📊</button>
   <button id="archived-btn" class="stats-btn" title="已归档">📦 <span id="archived-count">0</span></button>
+  <button id="new-task-btn" class="stats-btn" title="新任务" style="display:none">✨ 新任务</button>
   <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">连接中…</span></div>
 </header>
 
@@ -282,8 +372,13 @@
 
 <div class="scrim" id="scrim"></div>
 <aside class="drawer" id="drawer">
+  <div class="drawer-resizer" id="drawer-resizer" title="拖动调整宽度"></div>
   <div class="drawer-head" id="drawer-head"></div>
   <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-composer" id="drawer-composer">
+    <textarea id="composer-input" rows="2" placeholder="对 Claude 说…（Enter 发送，Shift+Enter 换行）"></textarea>
+    <button id="composer-send">发送</button>
+  </div>
 </aside>
 
 <div id="stats-modal" class="modal">
@@ -297,6 +392,19 @@
   <div class="modal-card">
     <div class="modal-head"><span>📦 已归档</span><button class="drawer-close" id="archived-close" style="margin-left:auto">×</button></div>
     <div id="archived-body"></div>
+  </div>
+</div>
+
+<div id="newtask-modal" class="modal">
+  <div class="modal-card">
+    <div class="modal-head"><span>✨ 新任务</span><button class="drawer-close" id="newtask-close" style="margin-left:auto">×</button></div>
+    <div class="newtask-row">
+      <label for="newtask-cwd">工作目录</label>
+      <select id="newtask-cwd"></select>
+      <label for="newtask-input" style="margin-top:8px">提示词</label>
+      <textarea id="newtask-input" placeholder="描述你想让 Claude 做什么…"></textarea>
+      <button id="newtask-submit" class="newtask-submit">启动</button>
+    </div>
   </div>
 </div>
 
@@ -331,7 +439,9 @@
     cards.forEach(function (c) { if (c.status === "ended") archived.add(c.sessionId); });
     saveArchived(); reconcile();
   }
-  var selectedId = null;
+  var selectedId = null;        // 抽屉当前显示的会话（固定时不随点击改变）
+  var focusedId = null;         // 看板选中高亮的卡片（固定时点其他卡片只更新此项）
+  var drawerPinned = false;   // 常驻固定：开启后切换会话/点背景/ESC 均不关闭抽屉
 
   var board = document.getElementById("board");
   var scrim = document.getElementById("scrim");
@@ -528,7 +638,7 @@
   }
   function makeCardEl(c) {
     var el = document.createElement("div");
-    el.className = cardClasses(c) + (c.sessionId === selectedId ? " selected" : "");
+    el.className = cardClasses(c) + (c.sessionId === focusedId ? " selected" : "");
     el.dataset.id = c.sessionId;
     el.dataset.mtime = c.mtimeMs;
     el.innerHTML = cardInnerHTML(c);
@@ -539,7 +649,7 @@
     return el;
   }
   function updateCardEl(el, c) {
-    el.className = cardClasses(c) + (c.sessionId === selectedId ? " selected" : "");
+    el.className = cardClasses(c) + (c.sessionId === focusedId ? " selected" : "");
     el.dataset.mtime = c.mtimeMs;
     el.innerHTML = cardInnerHTML(c);
   }
@@ -569,7 +679,7 @@
       if (!desired) return;
       if (!el) {
         el = makeCardEl(c);
-        if (c.sessionId === selectedId) el.classList.add("selected");
+        if (c.sessionId === focusedId) el.classList.add("selected");
         elements.set(c.sessionId, el);
         desired.appendChild(el);
       } else {
@@ -593,9 +703,10 @@
     updateCounts();
     refreshAgo();
     if (selectedId) {
-      if (!cards.has(selectedId)) closeDrawer();
+      if (!cards.has(selectedId)) { if (!drawerPinned) closeDrawer(); }  // 常驻：固定会话被移除也保留抽屉
       else { renderDrawerHead(cards.get(selectedId)); appendNewMessages(); }
     }
+    updateComposerForCard(selectedId ? cards.get(selectedId) : null);
     if (statsModal.classList.contains("open")) renderStats();
   }
 
@@ -627,9 +738,14 @@
   }
 
   // ---- drawer ----
-  function openDrawer(id) {
-    selectedId = id;
+  function setFocus(id) {
+    focusedId = id;
     elements.forEach(function (el, eid) { el.classList.toggle("selected", eid === id); });
+  }
+  function openDrawer(id) {
+    if (drawerPinned) { setFocus(id); return; }  // 常驻固定：只切换看板选中高亮，不替换抽屉会话
+    selectedId = id;
+    setFocus(id);
     renderDrawerHead(cards.get(id));
     drawerBody.innerHTML = '<div class="stream-status">加载对话流…</div>';
     drawer.classList.add("open");
@@ -637,10 +753,14 @@
     drawerState = { sessionId: id, offset: 0, total: 0, loading: false, done: false };
     drawerMessages = [];
     loadDrawerTail();
+    updateComposerForCard(cards.get(id));
   }
-  function closeDrawer() {
+  function closeDrawer(force) {
+    if (drawerPinned && force !== true) return;  // 常驻：仅显式关闭（× 按钮）可关闭；scrim 会把事件对象当 force 传入，故用 !== true 严格判断
     selectedId = null;
-    drawer.classList.remove("open");
+    focusedId = null;
+    drawerPinned = false;
+    drawer.classList.remove("open", "pinned");
     scrim.classList.remove("open");
     elements.forEach(function (el) { el.classList.remove("selected"); });
   }
@@ -652,7 +772,8 @@
     var meta = STATUS_META[c.status] || { label: c.status, icon: "" };
     document.getElementById("drawer-head").innerHTML =
       '<div class="dh-row"><div class="dh-title">' + esc(c.title) + "</div>" +
-      '<button class="drawer-close" id="dclose">×</button></div>' +
+      '<button class="drawer-pin' + (drawerPinned ? " active" : "") + '" id="dpin" title="' + (drawerPinned ? "已固定 · 点击解除" : "固定（阻止切换会话/关闭抽屉）") + '">📌</button>' +
+      '<button class="drawer-close" id="dclose" title="关闭">×</button></div>' +
       '<div class="drawer-meta">' +
       "<span>项目 <b>" + esc(c.projectName) + "</b></span>" +
       (c.model ? "<span>模型 <b>" + esc(c.model) + "</b></span>" : "") +
@@ -663,19 +784,73 @@
       '<div class="drawer-meta"><span>路径 <b style="font-family:ui-monospace,Consolas,monospace;font-weight:400">' + esc(c.projectPath || "(未知)") + "</b></span></div>" +
       '<div class="drawer-reason">' + meta.icon + " " + meta.label + " · " + esc(c.statusReason) + "</div>";
     var btn = document.getElementById("dclose");
-    if (btn) btn.addEventListener("click", closeDrawer);
+    if (btn) btn.addEventListener("click", function () { closeDrawer(true); });
+    var pin = document.getElementById("dpin");
+    if (pin) pin.addEventListener("click", togglePin);
   }
+  function togglePin() {
+    drawerPinned = !drawerPinned;
+    drawer.classList.toggle("pinned", drawerPinned);
+    if (!drawerPinned) setFocus(selectedId);  // 解除固定：看板高亮回到抽屉当前会话
+    renderDrawerHead(cards.get(selectedId));  // 重渲染头部以切换按钮态 / title
+  }
+
+  // ---- 抽屉宽度拖拽（左缘手柄，localStorage 记忆）----
+  var drawerResizer = document.getElementById("drawer-resizer");
+  (function () {
+    if (!drawerResizer) return;
+    var saved = parseInt(localStorage.getItem("kanban:drawerW") || "0", 10);
+    if (saved > 0) drawer.style.width = Math.min(saved, window.innerWidth * 0.92) + "px";
+    var dragging = false, startX = 0, startW = 0;
+    drawerResizer.addEventListener("mousedown", function (e) {
+      dragging = true; startX = e.clientX; startW = drawer.offsetWidth;
+      drawerResizer.classList.add("active");
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+    document.addEventListener("mousemove", function (e) {
+      if (!dragging) return;
+      var w = startW + (startX - e.clientX);   // 抽屉贴右：鼠标左移 → 增宽
+      var maxW = window.innerWidth * 0.92, minW = 320;
+      if (w < minW) w = minW;
+      if (w > maxW) w = maxW;
+      drawer.style.width = w + "px";
+    });
+    document.addEventListener("mouseup", function () {
+      if (!dragging) return;
+      dragging = false;
+      drawerResizer.classList.remove("active");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try { localStorage.setItem("kanban:drawerW", String(drawer.offsetWidth)); } catch (e) {}
+    });
+  })();
   function renderStream(scrollMode) {
     var prevH = drawerBody.scrollHeight, prevT = drawerBody.scrollTop;
+    // 重建 DOM 会丢失折叠展开态：先记下已展开消息的 key，渲染后恢复
+    var openKeys = {};
+    drawerBody.querySelectorAll(".msg.collapsible.open").forEach(function (el) {
+      var k = el.getAttribute("data-key"); if (k) openKeys[k] = 1;
+    });
     var html = "";
     if (drawerState.done) {
       html += '<div class="stream-status">已加载全部 · 共 ' + drawerState.total + ' 条</div>';
     } else if (drawerMessages.length) {
       html += '<div class="stream-status">↑ 向上滚动加载更早（' + drawerState.offset + " / " + drawerState.total + "）</div>";
     }
-    html += drawerMessages.map(renderMsg).join("");
+    html += drawerMessages.map(function (m) {
+      var h = renderMsg(m);
+      // 给折叠消息打 data-key，用于上面恢复展开态
+      return h.indexOf("collapsible") !== -1 ? h.replace(/class="msg/, 'data-key="' + esc(msgKey(m)) + '" class="msg') : h;
+    }).join("");
     if (!drawerMessages.length) html += '<div class="stream-status">暂无消息</div>';
     drawerBody.innerHTML = html;
+    if (Object.keys(openKeys).length) {
+      drawerBody.querySelectorAll(".msg.collapsible[data-key]").forEach(function (el) {
+        if (openKeys[el.getAttribute("data-key")]) el.classList.add("open");
+      });
+    }
     if (scrollMode === "bottom") drawerBody.scrollTop = drawerBody.scrollHeight;
     else if (scrollMode === "keep") drawerBody.scrollTop = prevT + (drawerBody.scrollHeight - prevH);
   }
@@ -689,6 +864,7 @@
   // since the last seen mtime. Keeps scroll position unless already at bottom.
   async function appendNewMessages() {
     if (!drawerState.sessionId || drawerState.loading) return;
+    if (streamingSessions.has(drawerState.sessionId)) return; // 流式期间不与 JSONL 轮询双写
     var card = cards.get(drawerState.sessionId);
     if (!card) return;
     if (drawerState.lastSeenMtime && card.mtimeMs <= drawerState.lastSeenMtime) return;
@@ -749,6 +925,13 @@
       loadDrawerEarlier();
     }
   });
+  // 点击折叠消息的 role 行 → 展开/收起（事件委托：renderStream 重建子节点不影响绑定）
+  drawerBody.addEventListener("click", function (e) {
+    var head = e.target.closest(".msg.collapsible > .role");
+    if (head) head.parentElement.classList.toggle("open");
+  });
+  // 折叠 header 用的单行预览（去空白、截断、转义）
+  function previewText(s) { return esc(String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, 120)); }
   function renderMsg(m) {
     var cls = "msg";
     var label = "";
@@ -757,21 +940,35 @@
     else if (m.role === "tool") { cls += " tool" + (m.kind === "error" ? " error" : ""); label = m.kind === "error" ? "工具错误" : "工具结果"; }
     else if (m.role === "system") { cls += " system error"; label = "系统"; }
 
-    if (m.kind === "tool_use") {
-      cls = "msg tooluse";
-      return '<div class="' + cls + '"><div class="role">' + esc(label) + "</div>" +
-        '<div class="body"><span class="tn">🔧 ' + esc(m.name) + "</span>" +
-        "<pre>" + esc(m.input || "") + "</pre></div></div>";
+    // 远程 Claude：进行中占位 / 状态行（init/done）
+    if (m.kind === "live") {
+      return '<div class="msg live"><div class="role">Claude</div><div class="body"><span class="thinking-dot pulse">思考中…</span></div></div>';
     }
-    if (m.kind === "thinking") cls += " thinking";
-    // tool results & system errors stay raw (file contents / command output);
-    // user prompts, assistant text and thinking render as markdown.
-    var raw = m.role === "tool" || m.role === "system";
-    var body = raw ? esc(m.text || "") : mdToHtml(m.text || "");
-    var bcls = raw ? "body raw" : "body md";
-    var roleLabel = (m.kind === "thinking") ? esc(label) + " · 思考" : esc(label);
-    return '<div class="' + cls + '"><div class="role">' + roleLabel + "</div>" +
-      '<div class="' + bcls + '">' + body + "</div></div>";
+    if (m.kind === "init" || m.kind === "done" || m.kind === "status") {
+      return '<div class="stream-status">' + esc(m.text || "") + '</div>';
+    }
+
+    // 工具调用（Bash / Edit / Write…）：默认折叠
+    if (m.kind === "tool_use") {
+      return '<div class="msg tooluse collapsible">' +
+        '<div class="role"><span class="rn">🔧 ' + esc(m.name) + '</span> <span class="rp">' + previewText(m.input) + '</span></div>' +
+        '<div class="body"><span class="tn">🔧 ' + esc(m.name) + '</span><pre>' + esc(m.input || "") + '</pre></div></div>';
+    }
+    // 思考过程：默认折叠
+    if (m.kind === "thinking") {
+      return '<div class="msg thinking collapsible">' +
+        '<div class="role"><span class="rn">' + esc(label) + ' · 思考</span> <span class="rp">' + previewText(m.text) + '</span></div>' +
+        '<div class="body md">' + mdToHtml(m.text || "") + '</div></div>';
+    }
+    // 工具结果 / 系统错误：默认折叠（命令输出、文件内容通常很长）
+    if (m.role === "tool" || m.role === "system") {
+      return '<div class="' + cls + ' collapsible">' +
+        '<div class="role"><span class="rn">' + esc(label) + '</span> <span class="rp">' + previewText(m.text) + '</span></div>' +
+        '<div class="body raw">' + esc(m.text || "") + '</div></div>';
+    }
+    // user 提问 / assistant 正文：正常显示
+    return '<div class="' + cls + '"><div class="role">' + esc(label) + '</div>' +
+      '<div class="body md">' + mdToHtml(m.text || "") + '</div></div>';
   }
 
   scrim.addEventListener("click", closeDrawer);
@@ -852,6 +1049,137 @@
     if (t) unarchiveCard(t);
   });
 
+  // ---- remote-claude: send prompts from the UI to headless `claude -p` ----
+  var streamingSessions = new Set();   // sessionIds whose stream is live in the drawer
+  var remoteConfig = { enabled: false, defaultCwd: "", cwds: [] };
+
+  function loadRemoteConfig() {
+    fetch("/api/remote").then(function (r) { return r.json(); }).then(function (d) {
+      remoteConfig = d || { enabled: false, defaultCwd: "", cwds: [] };
+      var btn = document.getElementById("new-task-btn");
+      if (btn) btn.style.display = remoteConfig.enabled ? "" : "none";
+      updateComposerForCard(selectedId ? cards.get(selectedId) : null);
+    }).catch(function () {});
+  }
+
+  function updateComposerForCard(c) {
+    var bar = document.getElementById("drawer-composer");
+    if (!bar) return;
+    var show = remoteConfig.enabled && c &&
+      (c.status === "idle" || c.status === "ended" || c.status === "error") &&
+      !streamingSessions.has(c.sessionId);
+    bar.classList.toggle("show", !!show);
+    var ta = document.getElementById("composer-input");
+    if (ta) ta.disabled = !show;
+  }
+
+  function sendDrawerComposer() {
+    var id = selectedId;
+    var c = cards.get(id);
+    if (!c || !remoteConfig.enabled) return;
+    var ta = document.getElementById("composer-input");
+    var msg = ((ta && ta.value) || "").trim();
+    if (!msg) return;
+    if (ta) ta.value = "";
+    streamingSessions.add(id);            // 立即抑制 JSONL 轮询双写
+    updateComposerForCard(c);
+    drawerMessages.push({ role: "user", kind: "user", text: msg, ts: Date.now() });
+    drawerMessages.push({ role: "assistant", kind: "live", text: "", ts: Date.now() });
+    renderStream("bottom");
+    fetch("/api/session/" + encodeURIComponent(id) + "/send", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) {
+        streamingSessions.delete(id);
+        var last = drawerMessages[drawerMessages.length - 1];
+        if (last && last.kind === "live") drawerMessages.pop();
+        drawerMessages.push({ role: "system", kind: "error", text: "发送失败：" + ((d && d.error) || "未知错误"), ts: Date.now() });
+        renderStream("bottom");
+        updateComposerForCard(cards.get(id));
+      }
+    }).catch(function (e) {
+      streamingSessions.delete(id);
+      var last = drawerMessages[drawerMessages.length - 1];
+      if (last && last.kind === "live") drawerMessages.pop();
+      drawerMessages.push({ role: "system", kind: "error", text: "网络错误：" + e, ts: Date.now() });
+      renderStream("bottom");
+      updateComposerForCard(cards.get(id));
+    });
+  }
+
+  function openTransientDrawer(id, prompt, cwd) {
+    drawerPinned = false;
+    selectedId = id;
+    focusedId = id;
+    setFocus(id);
+    var now = Date.now();
+    var ghost = {
+      sessionId: id, filePath: "", projectPath: cwd || "", projectName: "(新任务)",
+      title: (prompt || "").slice(0, 80) || "(新任务)", status: "running", statusReason: "启动中…",
+      error: null, warnings: [], lastTool: null, lastUserPrompt: { text: prompt, ts: now },
+      lastAssistantText: null, tokens: { input: 0, output: 0, cacheRead: 0 }, model: "", version: "",
+      gitBranch: "", permissionMode: "", mtimeMs: now, mtimeIso: new Date(now).toISOString(), sizeKb: 0
+    };
+    cards.set(id, ghost);
+    renderDrawerHead(ghost);
+    drawerMessages = [
+      { role: "user", kind: "user", text: prompt, ts: now },
+      { role: "assistant", kind: "live", text: "", ts: now }
+    ];
+    drawerState = { sessionId: id, offset: 0, total: 0, loading: false, done: false, lastSeenMtime: 0 };
+    renderStream("bottom");
+    drawer.classList.add("open");
+    scrim.classList.add("open");
+    updateComposerForCard(ghost);
+  }
+
+  // wire composer + new-task modal
+  (function () {
+    var composerSend = document.getElementById("composer-send");
+    var composerInput = document.getElementById("composer-input");
+    if (composerSend) composerSend.addEventListener("click", sendDrawerComposer);
+    if (composerInput) composerInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendDrawerComposer(); }
+    });
+    var newTaskBtn = document.getElementById("new-task-btn");
+    var newTaskModal = document.getElementById("newtask-modal");
+    if (newTaskBtn) newTaskBtn.addEventListener("click", function () {
+      if (!remoteConfig.enabled || !newTaskModal) return;
+      var sel = document.getElementById("newtask-cwd");
+      if (sel) {
+        sel.innerHTML = "";
+        if (remoteConfig.defaultCwd) sel.insertAdjacentHTML("beforeend", '<option value="' + esc(remoteConfig.defaultCwd) + '">' + esc(remoteConfig.defaultCwd) + ' (默认)</option>');
+        remoteConfig.cwds.filter(function (p) { return p && p !== remoteConfig.defaultCwd; }).forEach(function (p) {
+          sel.insertAdjacentHTML("beforeend", '<option value="' + esc(p) + '">' + esc(p) + "</option>");
+        });
+      }
+      newTaskModal.classList.add("open");
+      var inp = document.getElementById("newtask-input");
+      if (inp) inp.focus();
+    });
+    var newTaskClose = document.getElementById("newtask-close");
+    if (newTaskClose) newTaskClose.addEventListener("click", function () { if (newTaskModal) newTaskModal.classList.remove("open"); });
+    var newTaskSubmit = document.getElementById("newtask-submit");
+    if (newTaskSubmit) newTaskSubmit.addEventListener("click", function () {
+      var cwdEl = document.getElementById("newtask-cwd");
+      var cwd = cwdEl ? cwdEl.value : "";
+      var inp = document.getElementById("newtask-input");
+      var msg = ((inp && inp.value) || "").trim();
+      if (!msg) return;
+      if (newTaskModal) newTaskModal.classList.remove("open");
+      if (inp) inp.value = "";
+      fetch("/api/task", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: msg, cwd: cwd }) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d || !d.ok) { alert((d && d.error) || "启动失败"); return; }
+          streamingSessions.add(d.sessionId);
+          openTransientDrawer(d.sessionId, msg, d.cwd || cwd);
+        })
+        .catch(function (e) { alert("网络错误：" + e); });
+    });
+  })();
+
   // ---- SSE ----
   function connect() {
     var es = new EventSource("/api/events");
@@ -875,6 +1203,23 @@
       (d.removed || []).forEach(function (id) { cards.delete(id); });
       reconcile();
     });
+    es.addEventListener("stream", function (e) {
+      var d; try { d = JSON.parse(e.data); } catch (err) { return; }
+      if (!d || d.sessionId !== selectedId) return;
+      if (d.phase === "start") { streamingSessions.add(d.sessionId); return; }
+      if (d.phase === "end") {
+        streamingSessions.delete(d.sessionId);
+        updateComposerForCard(cards.get(selectedId));
+        loadDrawerTail();                 // 流结束：用 JSONL 权威记录重绘抽屉
+        return;
+      }
+      if (d.phase === "message" && d.msg) {
+        var last = drawerMessages[drawerMessages.length - 1];
+        if (last && last.kind === "live") drawerMessages.pop();   // 收尾占位
+        drawerMessages.push(Object.assign({ ts: Date.now() }, d.msg));
+        renderStream("bottom");
+      }
+    });
     es.onopen = function () { setConn(true); };
     es.onerror = function () { setConn(false); };
   }
@@ -888,6 +1233,7 @@
   setInterval(function () { refreshAgo(); }, 1000);
 
   connect();
+  loadRemoteConfig();
 })();
 </script>
 </body>
