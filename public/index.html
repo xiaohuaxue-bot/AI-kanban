@@ -428,7 +428,8 @@
 
   var cards = new Map();        // sessionId -> card
   var elements = new Map();     // sessionId -> HTMLElement
-  var showHistory = false;
+  // 默认显示已结束会话（手机端无此开关入口）；状态持久化到 localStorage，见 change 处理。
+  var showHistory = (function () { try { return localStorage.getItem("kanban:showHistory") !== "0"; } catch (e) { return true; } })();
   // archived sessions — hidden from the board but never deleted from disk
   var archived = new Set();
   try { JSON.parse(localStorage.getItem("kanban:archived") || "[]").forEach(function (id) { archived.add(id); }); } catch (e) {}
@@ -973,8 +974,11 @@
 
   scrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDrawer(); });
+  var shEl = document.getElementById("show-history");
+  if (shEl) shEl.checked = showHistory;   // 与持久化值同步初始勾选态
   document.getElementById("show-history").addEventListener("change", function (e) {
     showHistory = e.target.checked;
+    try { localStorage.setItem("kanban:showHistory", showHistory ? "1" : "0"); } catch (ex) {}
     applyHistoryVisibility();
     reconcile();
   });
