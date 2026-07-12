@@ -4,6 +4,8 @@
 // pushes only what changed to every connected browser. Zero npm dependencies.
 
 const http = require('http');
+const https = require('https');
+const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const os = require('os');
@@ -33,6 +35,19 @@ if (ENABLE_REMOTE_CLAUDE && !AUTH_TOKEN) {
 }
 const REMOTE_ENABLED = ENABLE_REMOTE_CLAUDE && !!AUTH_TOKEN;
 const POLL_MS = CONFIG.POLL_MS;
+
+// HTTPS：让手机能用麦克风/语音（浏览器只在 https 或 localhost 才允许麦克风）。
+// bash scripts/gen-cert.sh 生成 certs/{ca,server}.{crt,key}；证书存在则同时起 https。
+const HTTPS_PORT = process.env.HTTPS_PORT ? Number(process.env.HTTPS_PORT) : (PORT === 4321 ? 4322 : PORT + 1);
+const CERT_DIR = path.join(__dirname, 'certs');
+let tlsOptions = null;
+try {
+  tlsOptions = {
+    key: fs.readFileSync(path.join(CERT_DIR, 'server.key')),
+    cert: fs.readFileSync(path.join(CERT_DIR, 'server.crt')),
+  };
+} catch (e) { /* 无证书 → HTTPS 不启用，仍可纯 HTTP 跑 */ }
+const HTTPS_ENABLED = !!tlsOptions;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 let lastCards = [];
@@ -134,6 +149,21 @@ function readBody(req, limit = 4096) {
     });
     req.on('end', () => resolve(data));
     req.on('error', () => resolve(''));
+  });
+}
+
+// binary body reader (for audio upload). Returns Buffer or null if over limit.
+function readRawBody(req, limit = 25 * 1024 * 1024) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0, aborted = false;
+    req.on('data', (c) => {
+      if (aborted) return;
+      chunks.push(c); size += c.length;
+      if (size > limit) { aborted = true; req.destroy(); resolve(null); }
+    });
+    req.on('end', () => resolve(aborted ? null : Buffer.concat(chunks)));
+    req.on('error', () => resolve(null));
   });
 }
 
@@ -391,11 +421,117 @@ async function handleNewTask(req, res) {
   jsonRes(res, 200, { ok: true, sessionId: newId, cwd });
 }
 
-const server = http.createServer(async (req, res) => {
+// ---- whisper transcription (persistent worker; loads model once) ----
+// Phone语音走 MediaRecorder 录音 → 上传 → 这里转写。不依赖 Google/GMS。
+const WHISPER_PY = process.env.REMOTE_WHISPER_PY ||
+  path.join(__dirname, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin',
+    process.platform === 'win32' ? 'python.exe' : 'python');
+const WHISPER_SCRIPT = path.join(__dirname, 'lib', 'whisper_worker.py');
+const WHISPER_TIMEOUT_MS = Number(process.env.REMOTE_WHISPER_TIMEOUT_MS) || 120000;
+let whisper = null; // { proc, queue:[{resolve,timer}], ready, failed, readyResolvers:[fn] }
+
+function startWhisper() {
+  const env = Object.assign({}, process.env, {
+    REMOTE_WHISPER_MODEL: process.env.REMOTE_WHISPER_MODEL || 'small',
+    REMOTE_WHISPER_DEVICE: process.env.REMOTE_WHISPER_DEVICE || 'cuda',
+    REMOTE_WHISPER_COMPUTE: process.env.REMOTE_WHISPER_COMPUTE || 'float16',
+    REMOTE_WHISPER_LANG: process.env.REMOTE_WHISPER_LANG || 'zh',
+    PYTHONUTF8: '1',              // 强制 Python UTF-8 模式（否则 Windows 默认 cp936 → 中文乱码）
+    PYTHONIOENCODING: 'utf-8',
+  });
+  let proc;
+  try {
+    proc = spawn(WHISPER_PY, [WHISPER_SCRIPT], { env, windowsHide: true, shell: false });
+  } catch (e) {
+    whisper = { proc: null, queue: [], ready: false, failed: 'spawn: ' + (e && e.message), readyResolvers: [] };
+    console.error('[whisper] ' + whisper.failed);
+    return;
+  }
+  const w = { proc, queue: [], ready: false, failed: null, readyResolvers: [] };
+  whisper = w;
+  const fireReady = () => { w.readyResolvers.splice(0).forEach((r) => { try { r(); } catch (e) {} }); };
+  let outBuf = '', errBuf = '';
+  proc.stdout.on('data', (chunk) => {
+    outBuf += chunk.toString();
+    let i;
+    while ((i = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, i).trim(); outBuf = outBuf.slice(i + 1);
+      if (!line) continue;
+      const next = w.queue.shift();
+      if (next) {
+        let obj; try { obj = JSON.parse(line); } catch (e) { obj = { ok: false, error: 'bad worker output' }; }
+        next.resolve(obj);
+      }
+    }
+  });
+  proc.stderr.on('data', (chunk) => {
+    errBuf += chunk.toString();
+    let i;
+    while ((i = errBuf.indexOf('\n')) >= 0) {
+      const line = errBuf.slice(0, i).trim(); errBuf = errBuf.slice(i + 1);
+      if (!line) continue;
+      if (line.startsWith('READY')) { w.ready = true; console.log('[whisper] ' + line); fireReady(); }
+      else if (line.startsWith('NO_DEP') || line.startsWith('LOAD_FAIL')) {
+        w.failed = line; console.error('[whisper] ' + line); fireReady();
+        let n; while ((n = w.queue.shift())) { n.resolve({ ok: false, error: line }); }
+      } else console.error('[whisper] ' + line);
+    }
+  });
+  proc.stdin.on('error', () => {});
+  proc.on('error', (e) => { w.failed = (w.failed || ('proc error: ' + (e && e.message))); fireReady(); });
+  proc.on('close', (code) => {
+    console.error('[whisper] worker exited code=' + code + (w.failed ? ' (' + w.failed + ')' : ''));
+    let n; while ((n = w.queue.shift())) { n.resolve({ ok: false, error: w.failed || ('worker exited ' + code) }); }
+    fireReady();
+    if (whisper === w) whisper = null;
+  });
+}
+
+function ensureWhisper() {
+  return new Promise((resolve) => {
+    if (!whisper) startWhisper();
+    if (!whisper) return resolve();
+    if (whisper.ready || whisper.failed) return resolve();
+    whisper.readyResolvers.push(resolve);
+  });
+}
+
+function transcribeFile(filePath) {
+  return ensureWhisper().then(() => new Promise((resolve) => {
+    if (!whisper) return resolve({ ok: false, error: 'worker unavailable' });
+    if (whisper.failed) return resolve({ ok: false, error: whisper.failed });
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v); };
+    const timer = setTimeout(() => finish({ ok: false, error: 'transcribe timeout' }), WHISPER_TIMEOUT_MS);
+    whisper.queue.push({ resolve: finish, timer });
+    try { whisper.proc.stdin.write(filePath + '\n'); }
+    catch (e) { finish({ ok: false, error: 'write fail: ' + (e && e.message) }); }
+  }));
+}
+
+// POST /api/transcribe — raw audio body (webm/opus from MediaRecorder) → { ok, text }
+async function handleTranscribe(req, res) {
+  const buf = await readRawBody(req, 25 * 1024 * 1024);
+  if (!buf) return jsonRes(res, 413, { error: '音频过大（>25MB）' });
+  const tmp = path.join(os.tmpdir(), 'kanban-voice-' + Date.now() + '-' + crypto.randomBytes(4).toString('hex') + '.webm');
+  try {
+    await fsp.writeFile(tmp, buf);
+    const r = await transcribeFile(tmp);
+    if (!r.ok) return jsonRes(res, 500, { error: r.error || 'transcribe failed' });
+    jsonRes(res, 200, { ok: true, text: r.text || '' });
+  } catch (e) {
+    jsonRes(res, 500, { error: String(e && e.message) });
+  } finally {
+    fsp.unlink(tmp).catch(() => {});
+  }
+}
+
+const handler = async (req, res) => {
   const urlPath = req.url.split('?')[0];
 
   // ---- access-token gate (only active when AUTH_TOKEN is set) ----
-  if (AUTH_TOKEN) {
+  // /ca.crt 豁免：手机装证书时可能尚未登录，且 CA 公钥泄露无害。
+  if (AUTH_TOKEN && urlPath !== '/ca.crt' && urlPath !== '/cacert') {
     if (urlPath === '/auth') return handleAuth(req, res);
     if (!isAuthorized(req)) {
       if (urlPath.startsWith('/api/')) {
@@ -432,6 +568,18 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, sessions: lastCards.length }));
     return;
   }
+  // 供手机下载 CA 根证书（装信任后 https 才能用麦克风）
+  if (req.method === 'GET' && (urlPath === '/ca.crt' || urlPath === '/cacert')) {
+    try {
+      const ca = fs.readFileSync(path.join(CERT_DIR, 'ca.crt'));
+      res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="kanban-ca.crt"' });
+      res.end(ca);
+    } catch (e) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('ca.crt 未找到；先 bash scripts/gen-cert.sh 生成证书。');
+    }
+    return;
+  }
   // ---- remote-claude feature ----
   if (req.method === 'GET' && urlPath === '/api/remote') {
     jsonRes(res, 200, {
@@ -444,6 +592,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST') {
     let purl; try { purl = new URL(req.url, 'http://localhost'); } catch { purl = null; }
+    if (urlPath === '/api/transcribe') return handleTranscribe(req, res);
     if (purl && purl.pathname === '/api/task') return handleNewTask(req, res);
     const sm = purl && purl.pathname.match(/^\/api\/session\/([^/]+)\/send$/);
     if (sm) return handleSessionSend(req, res, decodeURIComponent(sm[1]));
@@ -485,7 +634,9 @@ const server = http.createServer(async (req, res) => {
     }
   }
   await serveStatic(req, res);
-});
+};
+
+const server = http.createServer(handler);
 
 // keepalive comment frames — keep proxies from dropping idle SSE links
 setInterval(() => {
@@ -518,6 +669,22 @@ tick().then(() => {
     console.log(`      轮询间隔：${POLL_MS}ms   （Ctrl+C 退出）`);
     console.log('');
   });
+
+  if (HTTPS_ENABLED) {
+    const httpsServer = https.createServer(tlsOptions, handler); // 与 http 共用 handler/clients/lastCards
+    httpsServer.listen(HTTPS_PORT, HOST, () => {
+      const ips = listLanIps();
+      console.log(`  🔒  HTTPS（手机语音用）：`);
+      for (const ip of ips) console.log(`        https://${ip}:${HTTPS_PORT}`);
+      console.log(`        首次访问会提示证书不安全 → 手机先开 http://${ips[0] || 'localhost'}:${PORT}/ca.crt`);
+      console.log(`        下载 kanban-ca.crt，到「设置→安全/凭据→安装证书」装为 CA，之后 https 被信任、麦克风可用。`);
+      console.log('');
+    });
+  }
+
+  // 预热 whisper worker：服务启动后即加载模型，避免首个语音请求卡在 ~10s 冷启动
+  // （期间手机的长连接可能被中间网络掐断 → "Failed to fetch"）。失败静默，首次请求时再懒重试。
+  setTimeout(() => { try { ensureWhisper(); } catch (e) {} }, 2000);
 });
 
 process.on('SIGINT', () => {

@@ -349,6 +349,30 @@
   .newtask-row textarea:focus, .newtask-row select:focus { border-color: var(--idle); }
   .newtask-row textarea { min-height: 96px; resize: vertical; }
   .newtask-submit { width: 100%; background: var(--idle); color: #0d1117; border: 0; border-radius: 6px; padding: 9px; font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 8px; }
+  /* ---- 语音输入（Web Speech API；不支持时按钮降级）---- */
+  .voice-wrap { position: relative; flex: 1 1 auto; }
+  .voice-wrap > textarea { width: 100%; padding-right: 40px; }
+  .voice-btn { position: absolute; right: 6px; bottom: 6px; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border); background: var(--panel-2); color: var(--text-dim); cursor: pointer; font-size: 13px; padding: 0; line-height: 1; z-index: 2; }
+  .voice-btn:hover { color: var(--text); border-color: var(--text-faint); }
+  .voice-btn.recording { background: var(--error, #f85149); color: #fff; border-color: transparent; }
+  /* 录音时弹出的大面板：醒目"正在聆听" + 大声波柱 + 计时器 + 停止键 */
+  .voice-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: none; align-items: center; justify-content: center; z-index: 40; }
+  .voice-overlay.open { display: flex; }
+  .voice-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px 20px 16px; width: 360px; max-width: 90vw; text-align: center; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
+  .voice-title { font-size: 15px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 14px; }
+  .voice-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--error, #f85149); animation: voicedot 1s ease-in-out infinite; }
+  @keyframes voicedot { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.5); opacity: .4; } }
+  .voice-wave { display: flex; align-items: center; justify-content: center; gap: 3px; height: 72px; margin: 6px 0 10px; }
+  .voice-wave i { display: block; width: 4px; height: 12%; background: linear-gradient(180deg, var(--running, #3fb950), var(--idle, #58a6ff)); border-radius: 3px; transition: height 60ms linear; }
+  .voice-wave.fake i { animation: wavebar 900ms ease-in-out infinite; }
+  .voice-wave.fake i:nth-child(2n) { animation-delay: 150ms; }
+  .voice-wave.fake i:nth-child(3n) { animation-delay: 300ms; }
+  .voice-wave.fake i:nth-child(5n) { animation-delay: 450ms; }
+  @keyframes wavebar { 0%, 100% { height: 12%; } 50% { height: 95%; } }
+  .voice-timer { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--text-dim); margin-bottom: 8px; }
+  .voice-hint { font-size: 12px; color: var(--text-faint); margin-bottom: 16px; }
+  .voice-stop { width: 100%; background: var(--error, #f85149); color: #fff; border: 0; border-radius: 8px; padding: 11px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .voice-stop:active { transform: scale(.98); }
   @media (max-width: 640px) {
     .drawer-composer { padding: 8px; }
     .newtask-row { margin: 12px; }
@@ -376,7 +400,10 @@
   <div class="drawer-head" id="drawer-head"></div>
   <div class="drawer-body" id="drawer-body"></div>
   <div class="drawer-composer" id="drawer-composer">
-    <textarea id="composer-input" rows="2" placeholder="对 Claude 说…（Enter 发送，Shift+Enter 换行）"></textarea>
+    <div class="voice-wrap">
+      <textarea id="composer-input" rows="2" placeholder="对 Claude 说…（Enter 发送 / Shift+Enter 换行 / 或点 🎤 语音）"></textarea>
+      <button class="voice-btn" id="composer-voice" type="button" title="语音输入">🎤</button>
+    </div>
     <button id="composer-send">发送</button>
   </div>
 </aside>
@@ -402,9 +429,22 @@
       <label for="newtask-cwd">工作目录</label>
       <select id="newtask-cwd"></select>
       <label for="newtask-input" style="margin-top:8px">提示词</label>
-      <textarea id="newtask-input" placeholder="描述你想让 Claude 做什么…"></textarea>
+      <div class="voice-wrap">
+        <textarea id="newtask-input" placeholder="描述你想让 Claude 做什么…或点 🎤 语音"></textarea>
+        <button class="voice-btn" id="newtask-voice" type="button" title="语音输入">🎤</button>
+      </div>
       <button id="newtask-submit" class="newtask-submit">启动</button>
     </div>
+  </div>
+</div>
+
+<div id="voice-overlay" class="voice-overlay">
+  <div class="voice-card">
+    <div class="voice-title"><span class="voice-rec-dot"></span> 正在聆听…</div>
+    <div class="voice-wave" id="voice-wave"></div>
+    <div class="voice-timer" id="voice-timer">0:00</div>
+    <div class="voice-hint">说完点下方按钮停止，自动转成文字</div>
+    <button type="button" class="voice-stop" id="voice-stop">⏹ 停止并转写</button>
   </div>
 </div>
 
@@ -1182,6 +1222,144 @@
         })
         .catch(function (e) { alert("网络错误：" + e); });
     });
+  })();
+
+  // ---- 语音输入（MediaRecorder 录音 → 服务端 whisper 转写）----
+  // 不依赖 Google/GMS（Web Speech 在国行手机常不可用），手机/桌面统一；
+  // 只要求安全上下文（HTTPS/localhost）+ 麦克风权限。点 🎤 开始录音，再点 ⏹ 停止→上传→填字。
+  var voiceActive = null; // { recorder, stream, ta, btn }
+  function resetVoiceBtn(btn) {
+    if (btn) { btn.classList.remove("recording"); btn.textContent = "🎤"; btn.disabled = false; }
+  }
+  function voiceTick(secs) {
+    var el = document.getElementById("voice-timer");
+    if (el) el.textContent = Math.floor(secs / 60) + ":" + ("0" + (secs % 60)).slice(-2);
+  }
+  function showVoiceOverlay() {
+    var ov = document.getElementById("voice-overlay"); if (!ov) return;
+    var wv = document.getElementById("voice-wave");
+    if (wv && !wv.childElementCount) { var h = ""; for (var i = 0; i < 28; i++) h += "<i></i>"; wv.innerHTML = h; }
+    if (wv) wv.classList.remove("fake");
+    voiceTick(0);
+    ov.classList.add("open");
+  }
+  function hideVoiceOverlay() {
+    var ov = document.getElementById("voice-overlay"); if (ov) ov.classList.remove("open");
+  }
+  function stopVoice() {
+    var v = voiceActive; voiceActive = null;
+    if (!v) return;
+    if (v.raf) cancelAnimationFrame(v.raf);
+    if (v.timer) clearInterval(v.timer);
+    if (v.ac) { try { v.ac.close(); } catch (e) {} }
+    hideVoiceOverlay();
+    try { v.recorder.stop(); } catch (e) {}   // 触发 onstop → 上传转写
+  }
+  function startVoice(ta, btn) {
+    if (btn.disabled) return;
+    if (voiceActive) { stopVoice(); return; } // 录音中再点 = 停止并转写
+    if (!window.isSecureContext) {
+      alert("语音需要安全上下文（HTTPS 或 localhost）。\n手机请用 https://… 并装信任 CA 证书（见 /ca.crt）。");
+      return;
+    }
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      alert("此浏览器不支持录音（MediaRecorder）。建议用 Chrome 或 Edge。");
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(function (stream) {
+        var mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
+                : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm"
+                : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+        var rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        var chunks = [];
+        rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+        rec.onstop = function () {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          if (btn) { btn.textContent = "…"; btn.disabled = true; }   // 转写中
+          var blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+          if (!blob.size) { resetVoiceBtn(btn); alert("没录到声音，请重试。"); return; }
+          uploadVoice(blob, ta, btn);
+        };
+        rec.onerror = function (e) {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          resetVoiceBtn(btn);
+          alert("录音出错：" + ((e && e.error && e.error.message) || e));
+        };
+        rec.start();
+        btn.classList.add("recording"); btn.textContent = "⏹";
+        showVoiceOverlay();
+        try { ta.blur(); } catch (e) {}   // 主动失焦收起软键盘，避免录音时键盘遮挡 + 下方黑底
+        // Web Audio 分析麦克风音量 → 实时驱动面板上的大声波柱；失败则 CSS 假动效兜底
+        var ac = null, analyser = null, raf = 0, freq = null;
+        try {
+          ac = new (window.AudioContext || window.webkitAudioContext)();
+          var asrc = ac.createMediaStreamSource(stream);
+          analyser = ac.createAnalyser();
+          analyser.fftSize = 128;
+          analyser.smoothingTimeConstant = 0.7;
+          asrc.connect(analyser);
+          freq = new Uint8Array(analyser.frequencyBinCount);
+        } catch (e) { ac = null; }
+        var bars = document.querySelectorAll("#voice-wave i");
+        if (ac && analyser && bars.length) {
+          (function draw() {
+            if (!voiceActive || voiceActive.btn !== btn) return;
+            analyser.getByteFrequencyData(freq);
+            var n = bars.length, usable = Math.floor(freq.length * 0.6);
+            for (var i = 0; i < n; i++) {
+              var idx = Math.floor(i / n * usable);
+              var v = freq[idx] || 0;
+              bars[i].style.height = (10 + (v / 255) * 90) + "%";
+            }
+            raf = requestAnimationFrame(draw);
+          })();
+        } else {
+          var wv = document.getElementById("voice-wave"); if (wv) wv.classList.add("fake");
+        }
+        var secs = 0; voiceTick(0);
+        var timer = setInterval(function () { secs++; voiceTick(secs); }, 1000);
+        voiceActive = { recorder: rec, stream: stream, ta: ta, btn: btn, ac: ac, raf: raf, timer: timer };
+      })
+      .catch(function (e) {
+        var msg = {
+          NotAllowedError: "麦克风权限被拒绝。请到手机 系统设置→应用→Edge→权限→麦克风 允许，再试。",
+          NotFoundError: "找不到麦克风设备。",
+          NotReadableError: "麦克风被其它程序占用。"
+        }[e && e.name];
+        alert(msg || ("无法访问麦克风：" + ((e && e.name) || e)));
+        resetVoiceBtn(btn);
+      });
+  }
+  function uploadVoice(blob, ta, btn) {
+    fetch("/api/transcribe", { method: "POST", body: blob, headers: { "Content-Type": blob.type || "audio/webm" } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        resetVoiceBtn(btn);
+        if (!d || !d.ok || !d.text) { alert("转写失败：" + ((d && d.error) || "未识别到内容")); return; }
+        var sep = (ta.value && !/[\s　]$/.test(ta.value)) ? " " : "";
+        ta.value = ta.value + sep + d.text;
+        ta.scrollTop = ta.scrollHeight;
+        ta.focus();
+      })
+      .catch(function (e) {
+        resetVoiceBtn(btn);
+        alert("上传/转写出错：" + e);
+      });
+  }
+  (function () {
+    [["composer-voice", "composer-input"], ["newtask-voice", "newtask-input"]].forEach(function (pair) {
+      var btn = document.getElementById(pair[0]), ta = document.getElementById(pair[1]);
+      if (btn && ta) btn.addEventListener("click", function () { startVoice(ta, btn); });
+    });
+    var vstop = document.getElementById("voice-stop");
+    if (vstop) vstop.addEventListener("click", stopVoice);
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      ["composer-voice", "newtask-voice"].forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) { b.style.opacity = ".45"; b.title = "此浏览器不支持录音（建议 Chrome/Edge）"; }
+      });
+    }
   })();
 
   // ---- SSE ----
