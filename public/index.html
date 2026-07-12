@@ -517,10 +517,13 @@
       blocks.push('<pre class="code"><code>' + String(code).replace(/\n$/, "") + "</code></pre>");
       return " B" + (blocks.length - 1) + " ";
     });
-    // inline code
+    // inline code. Placeholder is an HTML-comment sentinel "<!--icN-->" so it
+    // is ASCII-readable AND survives splitRow() trimming table cells (a " In "
+    // space sentinel loses its boundary there and "I0" leaks, erasing file names).
+    // Escaping already ran, so the literal "<" in the sentinel is safe.
     text = text.replace(/`([^`\n]+)`/g, function (_, code) {
       inlines.push('<code class="ic">' + code + "</code>");
-      return " I" + (inlines.length - 1) + " ";
+      return "<!--ic" + (inlines.length - 1) + "-->";
     });
     // block-level: headings / hr / blockquote / lists / paragraphs
     var lines = text.split("\n");
@@ -590,7 +593,7 @@
     }
     closeList();
     out = mdInline(out);
-    out = out.replace(/ I(\d+) /g, function (_, n) { return inlines[+n]; });
+    out = out.replace(/<!--ic([0-9]+)-->/g, function (_, n) { return inlines[+n]; });
     out = out.replace(/ B(\d+) /g, function (_, n) { return blocks[+n]; });
     return out;
   }
