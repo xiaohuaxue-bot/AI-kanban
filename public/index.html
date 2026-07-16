@@ -1401,8 +1401,19 @@
     });
     es.addEventListener("update", function (e) {
       var d = JSON.parse(e.data);
-      (d.changed || []).forEach(function (c) { cards.set(c.sessionId, c); });
+      var selChanged = false;
+      (d.changed || []).forEach(function (c) {
+        cards.set(c.sessionId, c);
+        if (c.sessionId === selectedId) selChanged = true;
+      });
       reconcile();
+      // 抽屉正打开的会话有变化：同步增量消息 + 输入框显隐 + 头部状态，
+      // 否则内容/状态变了也得手动关闭重开抽屉才刷新
+      if (selChanged && selectedId && drawerState.sessionId === selectedId) {
+        appendNewMessages();
+        var sc = cards.get(selectedId);
+        if (sc) { updateComposerForCard(sc); renderDrawerHead(sc); }
+      }
     });
     es.addEventListener("remove", function (e) {
       var d = JSON.parse(e.data);
