@@ -214,6 +214,13 @@
   .drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--border); }
   .drawer-head .dh-row { display: flex; align-items: flex-start; gap: 8px; }
   .drawer-head .dh-title { font-size: 15px; font-weight: 700; flex: 1; line-height: 1.35; }
+  .drawer-head .dh-toggle { background: transparent; border: 0; color: var(--text-dim); cursor: pointer; width: 18px; padding: 0; font-size: 12px; line-height: 1.35; flex: 0 0 auto; }
+  .drawer-head .dh-toggle:hover { color: var(--text); }
+  .drawer-head .dh-toggle .chev { display: inline-block; transition: transform .12s; }
+  .drawer-head .dh-toggle.open .chev { transform: rotate(90deg); }
+  .drawer-head .dh-status { font-size: 13px; line-height: 1.35; flex: 0 0 auto; }
+  .drawer-head .dh-details { display: none; }
+  .drawer-head .dh-details.open { display: block; }
   .drawer-close {
     background: var(--panel-2); border: 1px solid var(--border); color: var(--text-dim);
     border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-size: 16px; line-height: 1;
@@ -814,10 +821,15 @@
   function renderDrawerHead(c) {
     if (!c) return;
     var meta = STATUS_META[c.status] || { label: c.status, icon: "" };
+    var open = localStorage.getItem("kanban:drawerHeadOpen") === "1"; // 默认收起，给消息内容让空间
     document.getElementById("drawer-head").innerHTML =
-      '<div class="dh-row"><div class="dh-title">' + esc(c.title) + "</div>" +
+      '<div class="dh-row">' +
+      '<button class="dh-toggle' + (open ? " open" : "") + '" id="dtoggle" title="' + (open ? "收起" : "展开") + ' 详情"><span class="chev">▸</span></button>' +
+      (meta.icon ? '<span class="dh-status" title="' + esc(meta.label) + '">' + meta.icon + "</span>" : "") +
+      '<div class="dh-title">' + esc(c.title) + "</div>" +
       '<button class="drawer-pin' + (drawerPinned ? " active" : "") + '" id="dpin" title="' + (drawerPinned ? "已固定 · 点击解除" : "固定（阻止切换会话/关闭抽屉）") + '">📌</button>' +
       '<button class="drawer-close" id="dclose" title="关闭">×</button></div>' +
+      '<div class="dh-details' + (open ? " open" : "") + '" id="dh-details">' +
       '<div class="drawer-meta">' +
       "<span>项目 <b>" + esc(c.projectName) + "</b></span>" +
       (c.model ? "<span>模型 <b>" + esc(c.model) + "</b></span>" : "") +
@@ -826,11 +838,20 @@
       "<span>大小 <b>" + c.sizeKb + "KB</b></span>" +
       "</div>" +
       '<div class="drawer-meta"><span>路径 <b style="font-family:ui-monospace,Consolas,monospace;font-weight:400">' + esc(c.projectPath || "(未知)") + "</b></span></div>" +
-      '<div class="drawer-reason">' + meta.icon + " " + meta.label + " · " + esc(c.statusReason) + "</div>";
+      '<div class="drawer-reason">' + meta.icon + " " + meta.label + " · " + esc(c.statusReason) + "</div>" +
+      "</div>";
     var btn = document.getElementById("dclose");
     if (btn) btn.addEventListener("click", function () { closeDrawer(true); });
     var pin = document.getElementById("dpin");
     if (pin) pin.addEventListener("click", togglePin);
+    var tog = document.getElementById("dtoggle");
+    if (tog) tog.addEventListener("click", function () {
+      var d = document.getElementById("dh-details");
+      var isOpen = d.classList.toggle("open");
+      tog.classList.toggle("open", isOpen);
+      tog.title = (isOpen ? "收起" : "展开") + " 详情";
+      localStorage.setItem("kanban:drawerHeadOpen", isOpen ? "1" : "0");
+    });
   }
   function togglePin() {
     drawerPinned = !drawerPinned;
