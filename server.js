@@ -78,7 +78,11 @@ async function serveStatic(req, res) {
   try {
     const data = await fsp.readFile(full);
     const ext = path.extname(full).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      // 前端单文件、改动频繁；no-cache 让浏览器每次验证，避免改完不生效（曾导致抽屉实时刷新修复看似无效）
+      'Cache-Control': 'no-cache, no-transform',
+    });
     res.end(data);
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
